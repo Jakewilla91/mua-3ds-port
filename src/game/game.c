@@ -1,5 +1,6 @@
 #include "game.h"
 #include "platform/platform.h"
+#include <string.h>
 
 /* Placeholder. Decompiled/reconstructed game logic goes in this directory,
  * one subsystem per file (combat, ai, ui, save, ...), calling only plat_*.
@@ -22,9 +23,10 @@ bool game_init(void)
     g_time = 0.0f;
 
     static const Vertex verts[3] = {
-        { { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },
-        { {  0.5f, -0.5f, 0.0f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },
-        { {  0.0f,  0.5f, 0.0f }, { 0.5f, 1.0f }, { 255, 255, 255, 255 } },
+        /* red bottom-left, green bottom-right, blue top: shows orientation on screen */
+        { { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f }, { 255,   0,   0, 255 } },
+        { {  0.5f, -0.5f, 0.0f }, { 1.0f, 0.0f }, {   0, 255,   0, 255 } },
+        { {  0.0f,  0.5f, 0.0f }, { 0.5f, 1.0f }, {   0,   0, 255, 255 } },
     };
     static const uint16_t idx[3] = { 0, 1, 2 };
 
@@ -36,11 +38,21 @@ bool game_init(void)
 
     g_mesh = plat_gfx_mesh_create(verts, 3, &layout, idx, 3, PLAT_PRIM_TRIANGLES);
 
-    static const uint8_t pixels[8 * 8 * 4] = { 0 };
+    /* Opaque white. All bytes 0xFF, so it is identical in linear and tiled layouts. */
+    static uint8_t pixels[8 * 8 * 4];
+    memset(pixels, 0xFF, sizeof pixels);
     PlatSampler smp = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_LINEAR, PLAT_FILTER_LINEAR, false };
     g_tex = plat_gfx_texture_create(pixels, 8, 8, PLAT_TEX_RGBA8, &smp);
 
+    plat_log("game_init: mesh handle %u, texture handle %u", (unsigned)g_mesh, (unsigned)g_tex);
+
     plat_gfx_default_render_state(&g_state);
+    /* Smoke test: rule out winding/depth-convention problems while bringing the 3DS
+     * path up. TODO: restore culling and depth test once the 3DS depth convention is settled
+     * (PICA clears depth to 0 and citro3d defaults to GREATER; GX-style LEQUAL needs care). */
+    g_state.cull = PLAT_CULL_NONE;
+    g_state.depth_test = false;
+    g_state.depth_write = false;
     g_state.blend_enable = true;
     g_state.blend_src = PLAT_BF_SRC_ALPHA;
     g_state.blend_dst = PLAT_BF_INV_SRC_ALPHA;
@@ -79,7 +91,11 @@ bool game_init(void)
         return false;
     }
 
-    return g_mesh != PLAT_MESH_NONE || true;   /* 3DS backend mesh path is still a TODO */
+    if (g_mesh == PLAT_MESH_NONE || g_tex == PLAT_TEXTURE_NONE) {
+        plat_log("game_init: mesh or texture creation failed");
+        return false;
+    }
+    return true;
 }
 
 void game_update(float dt)
