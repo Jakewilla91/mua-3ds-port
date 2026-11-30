@@ -9,7 +9,7 @@
  * smoke test: one textured, vertex-colored, alpha-blended triangle list. */
 
 static float g_time;
-static PlatMesh    g_mesh;
+static PlatMesh    g_mesh, g_mesh_far, g_mesh_back;
 static PlatTexture g_tex;
 static PlatRenderState g_state;
 static PlatCombinerStage g_stage;
@@ -22,11 +22,27 @@ bool game_init(void)
 {
     g_time = 0.0f;
 
-    static const Vertex verts[3] = {
-        /* red bottom-left, green bottom-right, blue top: shows orientation on screen */
-        { { -0.5f, -0.5f, 0.0f }, { 0.0f, 0.0f }, { 255,   0,   0, 255 } },
-        { {  0.5f, -0.5f, 0.0f }, { 1.0f, 0.0f }, {   0, 255,   0, 255 } },
-        { {  0.0f,  0.5f, 0.0f }, { 0.5f, 1.0f }, {   0,   0, 255, 255 } },
+    /* Depth/cull probe, expected look with culling and depth test ON (GX conventions:
+     * counter-clockwise is front, depth 0 = near):
+     *   1. RGB triangle, near (z = -0.5), drawn first.           -> visible, on top
+     *   2. big yellow triangle, far (z = -0.25), drawn second.   -> visible only around
+     *      the RGB one; if it covers the RGB triangle, the depth test is not working
+     *   3. small magenta triangle, clockwise = back-facing.      -> NOT visible; if it
+     *      shows, culling is off or the winding is flipped (and then the RGB one may vanish) */
+    static const Vertex near_tri[3] = {
+        { { -0.5f, -0.5f, -0.5f }, { 0.0f, 0.0f }, { 255,   0,   0, 255 } },
+        { {  0.5f, -0.5f, -0.5f }, { 1.0f, 0.0f }, {   0, 255,   0, 255 } },
+        { {  0.0f,  0.5f, -0.5f }, { 0.5f, 1.0f }, {   0,   0, 255, 255 } },
+    };
+    static const Vertex far_tri[3] = {
+        { { -0.9f, -0.8f, -0.25f }, { 0.0f, 0.0f }, { 255, 255,   0, 255 } },
+        { {  0.9f, -0.8f, -0.25f }, { 1.0f, 0.0f }, { 255, 255,   0, 255 } },
+        { {  0.0f,  0.9f, -0.25f }, { 0.5f, 1.0f }, { 255, 255,   0, 255 } },
+    };
+    static const Vertex back_tri[3] = {            /* bottom-left, top, bottom-right = clockwise */
+        { {  0.60f, 0.60f, -0.9f }, { 0.0f, 0.0f }, { 255,   0, 255, 255 } },
+        { {  0.75f, 0.90f, -0.9f }, { 0.5f, 1.0f }, { 255,   0, 255, 255 } },
+        { {  0.90f, 0.60f, -0.9f }, { 1.0f, 0.0f }, { 255,   0, 255, 255 } },
     };
     static const uint16_t idx[3] = { 0, 1, 2 };
 
@@ -36,7 +52,9 @@ bool game_init(void)
     layout.attr[PLAT_ATTR_TEXCOORD0] = (PlatAttr){ true, PLAT_COMP_F32, 2, false, 12 };
     layout.attr[PLAT_ATTR_COLOR0]    = (PlatAttr){ true, PLAT_COMP_U8,  4, true,  20 };
 
-    g_mesh = plat_gfx_mesh_create(verts, 3, &layout, idx, 3, PLAT_PRIM_TRIANGLES);
+    g_mesh      = plat_gfx_mesh_create(near_tri, 3, &layout, idx, 3, PLAT_PRIM_TRIANGLES);
+    g_mesh_far  = plat_gfx_mesh_create(far_tri,  3, &layout, idx, 3, PLAT_PRIM_TRIANGLES);
+    g_mesh_back = plat_gfx_mesh_create(back_tri, 3, &layout, idx, 3, PLAT_PRIM_TRIANGLES);
 
     /* Opaque white. All bytes 0xFF, so it is identical in linear and tiled layouts. */
     static uint8_t pixels[8 * 8 * 4];
@@ -44,15 +62,11 @@ bool game_init(void)
     PlatSampler smp = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_LINEAR, PLAT_FILTER_LINEAR, false };
     g_tex = plat_gfx_texture_create(pixels, 8, 8, PLAT_TEX_RGBA8, &smp);
 
-    plat_log("game_init: mesh handle %u, texture handle %u", (unsigned)g_mesh, (unsigned)g_tex);
+    plat_log("game_init: mesh handles %u %u %u, texture handle %u",
+             (unsigned)g_mesh, (unsigned)g_mesh_far, (unsigned)g_mesh_back, (unsigned)g_tex);
 
     plat_gfx_default_render_state(&g_state);
-    /* Smoke test: rule out winding/depth-convention problems while bringing the 3DS
-     * path up. TODO: restore culling and depth test once the 3DS depth convention is settled
-     * (PICA clears depth to 0 and citro3d defaults to GREATER; GX-style LEQUAL needs care). */
-    g_state.cull = PLAT_CULL_NONE;
-    g_state.depth_test = false;
-    g_state.depth_write = false;
+    /* Defaults: back-face culling, depth test LEQUAL with depth write (GX semantics). */
     g_state.blend_enable = true;
     g_state.blend_src = PLAT_BF_SRC_ALPHA;
     g_state.blend_dst = PLAT_BF_INV_SRC_ALPHA;
@@ -91,7 +105,8 @@ bool game_init(void)
         return false;
     }
 
-    if (g_mesh == PLAT_MESH_NONE || g_tex == PLAT_TEXTURE_NONE) {
+    if (g_mesh == PLAT_MESH_NONE || g_mesh_far == PLAT_MESH_NONE || g_mesh_back == PLAT_MESH_NONE ||
+        g_tex == PLAT_TEXTURE_NONE) {
         plat_log("game_init: mesh or texture creation failed");
         return false;
     }
@@ -123,7 +138,9 @@ void game_render(void)
     plat_gfx_set_projection(ident);
     plat_gfx_set_render_state(&g_state);
     plat_gfx_bind_texture(0, g_tex, NULL);
-    plat_gfx_draw(g_mesh);
+    plat_gfx_draw(g_mesh);        /* near RGB triangle first */
+    plat_gfx_draw(g_mesh_far);    /* then the far yellow one: hidden where the RGB one is, if depth works */
+    plat_gfx_draw(g_mesh_back);   /* back-facing: should not appear */
 
     plat_gfx_begin_screen(SCREEN_BOTTOM);
     plat_gfx_clear(0x101018FFu);
@@ -132,5 +149,7 @@ void game_render(void)
 void game_shutdown(void)
 {
     plat_gfx_mesh_destroy(g_mesh);
+    plat_gfx_mesh_destroy(g_mesh_far);
+    plat_gfx_mesh_destroy(g_mesh_back);
     plat_gfx_texture_destroy(g_tex);
 }

@@ -3,6 +3,7 @@
 
 #include "platform/platform.h"
 #include "shader_n3ds.h"
+#include "gfx_n3ds.h"
 #include <3ds.h>
 #include <citro3d.h>
 #include <stdarg.h>
@@ -70,6 +71,7 @@ bool plat_init(void)
     }
     APT_CheckNew3DS(&g_is_new3ds);
     if (g_is_new3ds) osSetSpeedupEnable(true);   /* 804 MHz */
+    n3ds_gfx_init();
     if (!n3ds_shader_init()) plat_fatal("vertex shader failed to load (see log)");
     plat_log("plat_init: done");
     /* TODO: vertex attribute layout, TEV/combiner defaults. */

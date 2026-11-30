@@ -15,6 +15,7 @@
 #include <string.h>
 #include "platform/meshutil.h"
 #include "shader_n3ds.h"
+#include "gfx_n3ds.h"
 
 extern C3D_RenderTarget* g_top;
 extern C3D_RenderTarget* g_bottom;
@@ -114,6 +115,20 @@ void plat_gfx_get_caps(PlatGfxCaps* out)
  * been bound (by a draw or viewport call) is ignored. */
 static C3D_RenderTarget* g_pending;
 
+/* Depth convention. The platform interface keeps GX semantics so ported game code
+ * needs no changes: depth 0 = near, 1 = far, LEQUAL passes, cleared to far.
+ * GX projections produce clip z in [-w, 0] (near = -w), the same range the PICA
+ * takes. citro3d's default maps that to depth = -z (near = 1, far = 0, GREATER,
+ * clear to 0); mapping it as depth = z + 1 instead gives GX semantics.
+ * UNVERIFIED formula: depth = z_ndc * zScale + zOffset. The test scene in game.c
+ * draws a nearer and a farther triangle to check it. */
+#define N3DS_DEPTH_FAR_CLEAR 0x00FFFFFFu   /* 24-bit depth all ones, stencil 0 */
+
+void n3ds_gfx_init(void)
+{
+    C3D_DepthMap(true, 1.0f, 1.0f);
+}
+
 static void activate_target(void)
 {
     if (!g_pending) return;
@@ -129,7 +144,7 @@ void plat_gfx_begin_screen(PlatScreen s)
 void plat_gfx_clear(uint32_t rgba)
 {
     if (!g_pending) return;
-    C3D_RenderTargetClear(g_pending, C3D_CLEAR_ALL, rgba, 0);   /* rgba is 0xRRGGBBAA */
+    C3D_RenderTargetClear(g_pending, C3D_CLEAR_ALL, rgba, N3DS_DEPTH_FAR_CLEAR);   /* rgba is 0xRRGGBBAA */
     activate_target();
 }
 
