@@ -91,20 +91,6 @@ static GPU_TEXTURE_FILTER_PARAM map_filter(PlatFilter f)
     return f == PLAT_FILTER_LINEAR ? GPU_LINEAR : GPU_NEAREST;
 }
 
-/* Bytes of level-0 texture data for a w x h image in native 3DS layout. */
-static size_t tex_bytes(int w, int h, PlatTexFormat f)
-{
-    int bpp;
-    switch (f) {
-        case PLAT_TEX_RGBA8: bpp = 32; break;
-        case PLAT_TEX_RGB8:  bpp = 24; break;
-        case PLAT_TEX_RGBA4: case PLAT_TEX_RGB565: case PLAT_TEX_LA8: bpp = 16; break;
-        case PLAT_TEX_L8: case PLAT_TEX_A8: case PLAT_TEX_LA4: case PLAT_TEX_ETC1A4: bpp = 8; break;
-        default: bpp = 4; break;     /* L4, A4, ETC1 */
-    }
-    return (size_t)w * (size_t)h * (size_t)bpp / 8;
-}
-
 static bool is_pow2(int v) { return v > 0 && (v & (v - 1)) == 0; }
 
 /* ---------------- caps / screens ---------------- */
@@ -179,7 +165,8 @@ typedef struct { bool used; C3D_Tex tex; } TexSlot;
 static TexSlot g_tex[MAX_TEXTURES];
 
 /* `data` must already be in the native 3DS layout for `fmt` (8x8 Morton-tiled,
- * as written by tools/assetconv), exactly w*h*bits-per-pixel/8 bytes. Mipmaps are
+ * as written by tools/assetconv), exactly w*h*bits-per-pixel/8 bytes (not checked:
+ * the caller owns the size; RGBA8 = 32 bpp, RGB8 24, RGBA4/RGB565/LA8 16, L8/A8/LA4/ETC1A4 8, L4/A4/ETC1 4). Mipmaps are
  * not supported yet (sampler->mipmaps is ignored). w and h: powers of two, 8..1024. */
 PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
                                     PlatTexFormat fmt, const PlatSampler* sampler)
