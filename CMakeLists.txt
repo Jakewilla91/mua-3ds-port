@@ -1,0 +1,48 @@
+cmake_minimum_required(VERSION 3.10)
+project(mua_port C)
+
+set(CMAKE_C_STANDARD 11)
+enable_testing()
+
+# Portable code shared by every backend.
+add_library(mua_common STATIC
+    src/platform/common/combiner.c
+    src/platform/common/meshutil.c
+    src/platform/common/audiocommon.c
+)
+target_include_directories(mua_common PUBLIC include)
+target_compile_options(mua_common PRIVATE -Wall -Wextra)
+find_library(MATH_LIB m)
+if(MATH_LIB)
+    target_link_libraries(mua_common PUBLIC ${MATH_LIB})
+endif()
+
+# Host (PC) build: game logic + headless platform backend.
+add_executable(mua_host
+    src/main.c
+    src/game/game.c
+    src/platform/host/platform_host.c
+    src/platform/host/gfx_host.c
+    src/platform/host/audio_host.c
+)
+target_include_directories(mua_host PRIVATE src/platform/host)
+target_link_libraries(mua_host PRIVATE mua_common)
+target_compile_options(mua_host PRIVATE -Wall -Wextra)
+
+# Tests
+add_executable(test_combiner tests/test_combiner.c)
+target_link_libraries(test_combiner PRIVATE mua_common)
+add_test(NAME combiner COMMAND test_combiner)
+
+add_executable(test_meshutil tests/test_meshutil.c)
+target_link_libraries(test_meshutil PRIVATE mua_common)
+add_test(NAME meshutil COMMAND test_meshutil)
+
+add_executable(test_audiocommon tests/test_audiocommon.c)
+target_link_libraries(test_audiocommon PRIVATE mua_common)
+add_test(NAME audiocommon COMMAND test_audiocommon)
+
+add_executable(test_audio_host tests/test_audio_host.c src/platform/host/audio_host.c)
+target_include_directories(test_audio_host PRIVATE src/platform/host)
+target_link_libraries(test_audio_host PRIVATE mua_common)
+add_test(NAME audio_host COMMAND test_audio_host)

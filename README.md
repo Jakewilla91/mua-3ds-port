@@ -1,0 +1,39 @@
+# MUA Wii -> 3DS Port (skeleton)
+
+A stub-first project layout for porting decompiled game logic from a Wii title
+to Nintendo 3DS. It contains NO game code, assets, or binaries. Those come from
+your rights holder (see docs/RIGHTS_CHECKLIST.md) and stay out of version control.
+
+## Layout
+
+| Path | Purpose |
+|------|---------|
+| `src/game/` | Decompiled / reconstructed game logic. Platform-independent. Only talks to `include/platform/*.h`. |
+| `include/platform/` | The platform interface: graphics, input, audio, filesystem, system. |
+| `src/platform/host/` | Headless PC backend. Lets the game logic boot and be tested with no 3DS. |
+| `src/platform/common/` | Portable code shared by both backends: TEV combiner classifier, mesh helpers (`meshutil.c`: quad/fan/strip to triangles, split by vertex count). |
+| `src/platform/n3ds/` | 3DS backend (libctru, citro3d, ndsp). Stubs with TODOs. |
+| `tools/assetconv/` | Offline asset conversion. `wiitex.py` decodes Wii GX textures (all standard formats + TPL files) to RGBA8/PNG; run its tests with `python3 tools/assetconv/test_wiitex.py`. `etc1.py` encodes RGBA8 to 3DS ETC1/ETC1A4 (tests: `python3 tools/assetconv/test_etc1.py`). `dspadpcm.py` is a Wii/3DS DSP-ADPCM codec with resampler, WAV I/O and a mono `.dsp` reader/writer (tests: `python3 tools/assetconv/test_dspadpcm.py`); its header layout is from memory and unchecked against real files. ETC1's 3DS byte order, tiling and flip are unverified on hardware: run `python3 tools/assetconv/etc1.py testpattern <dir>` and check the result renders upright. |
+| Audio (`include/platform/audio.h`) | Sounds, generation-checked voice handles, priority stealing, buses, pan/pitch, streaming via reader callback. Shared logic in `src/platform/common/audiocommon.c` (unit-tested); host backend in `audio_host.c` (tested); NDSP backend `audio_n3ds.c` is uncompiled and unverified, see `docs/AUDIO_MAPPING.md`. |
+| `assets_in/` | Original assets. Git-ignored. Never commit. |
+| `assets_out/` | Converted assets for 3DS. Git-ignored. |
+| `docs/` | Plan, rights checklist, graphics mapping, audio mapping, build/CI. |
+
+## Builds
+
+Everything that runs on a plain Linux box: `scripts/check.sh` (Python tests, `-Werror` build, ctest, ASan/UBSan). 3DS compile check: `scripts/docker-3ds.sh`. CI workflow and known gaps: `docs/BUILD.md`.
+
+Host (PC, milestone 1):
+
+    cmake -S . -B build-host && cmake --build build-host && ./build-host/mua_host
+
+3DS (needs devkitPro with devkitARM, libctru, citro3d; see Makefile):
+
+    make            # produces .3dsx for testing
+    # .cia packaging via makerom/bannertool once the .3dsx runs; see docs/PLAN.md
+
+## Rules of the road
+
+- `src/game/` must never include 3DS or Wii headers. Everything goes through `platform/`.
+- Wii is big-endian, 3DS is little-endian. Convert data offline in `tools/assetconv`, not at runtime.
+- Target New 3DS first (804 MHz, more RAM). Treat original 3DS as a later stretch goal.

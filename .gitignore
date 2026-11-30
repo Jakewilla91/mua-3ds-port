@@ -1,0 +1,16 @@
+build*/
+assets_in/*
+assets_out/*
+!assets_in/.gitkeep
+!assets_out/.gitkeep
+*.iso
+*.wbfs
+*.rvz
+*.dol
+*.rel
+*.elf
+*.3dsx
+*.cia
+*.3ds
+extern/*
+!extern/.gitkeep
