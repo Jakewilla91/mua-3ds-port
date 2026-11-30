@@ -19,6 +19,20 @@ static PlatCombMapping unsupported(void)
     return m;
 }
 
+int plat_combiner_operand_count(PlatCombFunc f)
+{
+    switch (f) {
+        case PLAT_COMB_REPLACE:      return 1;
+        case PLAT_COMB_MODULATE:
+        case PLAT_COMB_ADD:
+        case PLAT_COMB_ADD_SIGNED:
+        case PLAT_COMB_SUBTRACT:     return 2;
+        case PLAT_COMB_INTERPOLATE:
+        case PLAT_COMB_MULTIPLY_ADD: return 3;
+        default:                     return 0;
+    }
+}
+
 PlatCombMapping plat_combiner_classify(const PlatTevChannel* ch)
 {
     PlatCombMapping m = unsupported();

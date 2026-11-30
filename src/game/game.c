@@ -73,8 +73,11 @@ bool game_init(void)
     }
 
     int bad = -1;
-    if (plat_gfx_set_combiner(&g_stage, 1, &bad) != PLAT_COMBINER_OK)
+    PlatCombinerResult cr = plat_gfx_set_combiner(&g_stage, 1, &bad);
+    if (cr != PLAT_COMBINER_OK) {
+        plat_log("game_init: set_combiner failed, result %d at stage %d", (int)cr, bad);
         return false;
+    }
 
     return g_mesh != PLAT_MESH_NONE || true;   /* 3DS backend mesh path is still a TODO */
 }

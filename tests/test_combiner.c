@@ -11,8 +11,32 @@ static PlatTevChannel ch(PlatTevInput a, PlatTevInput b, PlatTevInput c, PlatTev
     return x;
 }
 
+static void test_operand_count(void)
+{
+    CHECK(plat_combiner_operand_count(PLAT_COMB_UNSUPPORTED) == 0);
+    CHECK(plat_combiner_operand_count(PLAT_COMB_REPLACE) == 1);
+    CHECK(plat_combiner_operand_count(PLAT_COMB_MODULATE) == 2);
+    CHECK(plat_combiner_operand_count(PLAT_COMB_ADD) == 2);
+    CHECK(plat_combiner_operand_count(PLAT_COMB_ADD_SIGNED) == 2);
+    CHECK(plat_combiner_operand_count(PLAT_COMB_SUBTRACT) == 2);
+    CHECK(plat_combiner_operand_count(PLAT_COMB_INTERPOLATE) == 3);
+    CHECK(plat_combiner_operand_count(PLAT_COMB_MULTIPLY_ADD) == 3);
+    CHECK(plat_combiner_operand_count((PlatCombFunc)99) == 0);
+
+    /* The game's smoke-test stage (texture * raster): a modulate whose unused third
+     * source is ZERO. This is the case that made game_init fail on the 3DS. */
+    PlatTevChannel mod = { PLAT_TEV_ZERO, PLAT_TEV_TEXTURE, PLAT_TEV_RASTER, PLAT_TEV_ZERO,
+                           PLAT_TEV_ADD, PLAT_TEV_BIAS_0, PLAT_TEV_SCALE_1, true, 0 };
+    PlatCombMapping m = plat_combiner_classify(&mod);
+    CHECK(m.func == PLAT_COMB_MODULATE);
+    CHECK(plat_combiner_operand_count(m.func) == 2);
+    CHECK(m.src[0] == PLAT_TEV_TEXTURE && m.src[1] == PLAT_TEV_RASTER);
+    CHECK(m.src[2] == PLAT_TEV_ZERO);               /* unused slot is ZERO */
+}
+
 int main(void)
 {
+    test_operand_count();
     PlatCombMapping m;
 
     /* modulate texture * raster: a=0, b=TEX, c=RAS, d=0 */

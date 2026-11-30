@@ -265,4 +265,9 @@ typedef struct {
 
 PlatCombMapping plat_combiner_classify(const PlatTevChannel* ch);
 
+/* How many of a mapping's src[] entries the function actually reads (0 for
+ * PLAT_COMB_UNSUPPORTED or an unknown value). The rest are don't-care, and
+ * classify leaves them as ZERO, which a backend must not treat as an error. */
+int plat_combiner_operand_count(PlatCombFunc f);
+
 #endif /* PLATFORM_GFX_H */

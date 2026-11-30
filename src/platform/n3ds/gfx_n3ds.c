@@ -379,9 +379,15 @@ PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int co
         cm[i] = plat_combiner_classify(&stages[i].color);
         am[i] = plat_combiner_classify(&stages[i].alpha);
         bool ok = cm[i].func != PLAT_COMB_UNSUPPORTED && am[i].func != PLAT_COMB_UNSUPPORTED;
+        int cn = plat_combiner_operand_count(cm[i].func);
+        int an = plat_combiner_operand_count(am[i].func);
         for (int k = 0; ok && k < 3; k++) {
-            ok = map_src(cm[i].src[k], stages[i].tex_unit, &csrc[i][k])
-              && map_src(am[i].src[k], stages[i].tex_unit, &asrc[i][k]);
+            /* Unused operand slots are don't-care (classify leaves them ZERO, which
+             * map_src rejects); give them a harmless source instead of failing. */
+            if (k < cn) ok = map_src(cm[i].src[k], stages[i].tex_unit, &csrc[i][k]);
+            else        csrc[i][k] = GPU_PREVIOUS;
+            if (ok && k < an) ok = map_src(am[i].src[k], stages[i].tex_unit, &asrc[i][k]);
+            else if (ok)      asrc[i][k] = GPU_PREVIOUS;
         }
         if (!ok) { if (bad_stage) *bad_stage = i; return PLAT_COMBINER_UNSUPPORTED_STAGE; }
     }

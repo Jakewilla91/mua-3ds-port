@@ -5,7 +5,7 @@
 int main(void)
 {
     if (!plat_init()) plat_fatal("plat_init failed");
-    if (!game_init()) plat_fatal("game_init failed");
+    if (!game_init()) plat_fatal("game_init failed (see log: game_init lines)");
     plat_log("main: entering loop");
 
     uint64_t last = plat_time_ms();
