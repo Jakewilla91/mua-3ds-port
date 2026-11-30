@@ -51,8 +51,15 @@ bool plat_init(void)
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     g_top    = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     g_bottom = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    C3D_RenderTargetSetOutput(g_top,    GFX_TOP,    GFX_LEFT,  GX_TRANSFER_FMT_RGBA8);
-    C3D_RenderTargetSetOutput(g_bottom, GFX_BOTTOM, GFX_LEFT,  GX_TRANSFER_FMT_RGBA8);
+    /* The render targets are RGBA8, but gfxInitDefault leaves the displayed framebuffers
+     * as 3-byte BGR8. The transfer must convert RGBA8 -> RGB8, otherwise 4-byte pixels
+     * land in a 3-byte framebuffer and the screens show red/green/blue stripes. */
+    const u32 display_flags =
+        GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+        GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
+        GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
+    C3D_RenderTargetSetOutput(g_top,    GFX_TOP,    GFX_LEFT,  display_flags);
+    C3D_RenderTargetSetOutput(g_bottom, GFX_BOTTOM, GFX_LEFT,  display_flags);
     plat_log("plat_init: gfx and citro3d up");
     plat_log("plat_init: romfsInit -> %08lX", (unsigned long)romfsInit());
     /* [F] fails without dspfirm.cdc on the SD card; the game then runs silent. */
