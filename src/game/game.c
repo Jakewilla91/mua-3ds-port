@@ -99,6 +99,9 @@ void game_render(void)
 {
     plat_gfx_begin_screen(SCREEN_TOP);
     plat_gfx_clear(0x202030FFu);
+    static const float ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
+    plat_gfx_set_modelview(ident);
+    plat_gfx_set_projection(ident);
     plat_gfx_set_render_state(&g_state);
     plat_gfx_bind_texture(0, g_tex, NULL);
     plat_gfx_draw(g_mesh);

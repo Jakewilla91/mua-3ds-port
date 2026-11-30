@@ -1,15 +1,19 @@
 /* 3DS graphics backend (citro3d / PICA200).
  *
- * STATUS: UNTESTED. Written without a devkitPro toolchain available. Verify
- * every citro3d call and GPU_* constant against the headers you have
- * installed before relying on it. What is real here: the state/format
- * mapping tables and the combiner translation. What is TODO: buffers,
- * texture upload, shader setup, lighting, fog, stereo. */
+ * STATUS: compiles and links in CI against real libctru/citro3d; never run.
+ * Implemented: state/format mapping, combiner translation, textures (native-layout
+ * data only, no mipmaps), meshes (repacked to one canonical vertex format and
+ * triangle lists), drawing, lazy screen binding with clear, viewport, scissor.
+ * Still TODO: stereo, lighting, fog, KONST combiner colors, texture matrices,
+ * render-to-texture. UNVERIFIED on a running system: viewport/scissor rotation,
+ * the projection rotation in shader_n3ds.c, texture data size/layout. */
 
 #include "platform/platform.h"
 #include <3ds.h>
 #include <citro3d.h>
+#include <stdlib.h>
 #include <string.h>
+#include "platform/meshutil.h"
 #include "shader_n3ds.h"
 
 extern C3D_RenderTarget* g_top;
@@ -73,8 +77,35 @@ static GPU_TEXCOLOR map_tex_format(PlatTexFormat f)
         default:              return GPU_ETC1A4;
     }
 }
-/* Referenced by the texture upload TODO below. */
-static GPU_TEXCOLOR (*const k_map_tex_format)(PlatTexFormat) = map_tex_format;
+static GPU_TEXTURE_WRAP_PARAM map_wrap(PlatWrap w)
+{
+    switch (w) {
+        case PLAT_WRAP_REPEAT: return GPU_REPEAT;
+        case PLAT_WRAP_MIRROR: return GPU_MIRRORED_REPEAT;
+        default:               return GPU_CLAMP_TO_EDGE;
+    }
+}
+
+static GPU_TEXTURE_FILTER_PARAM map_filter(PlatFilter f)
+{
+    return f == PLAT_FILTER_LINEAR ? GPU_LINEAR : GPU_NEAREST;
+}
+
+/* Bytes of level-0 texture data for a w x h image in native 3DS layout. */
+static size_t tex_bytes(int w, int h, PlatTexFormat f)
+{
+    int bpp;
+    switch (f) {
+        case PLAT_TEX_RGBA8: bpp = 32; break;
+        case PLAT_TEX_RGB8:  bpp = 24; break;
+        case PLAT_TEX_RGBA4: case PLAT_TEX_RGB565: case PLAT_TEX_LA8: bpp = 16; break;
+        case PLAT_TEX_L8: case PLAT_TEX_A8: case PLAT_TEX_LA4: case PLAT_TEX_ETC1A4: bpp = 8; break;
+        default: bpp = 4; break;     /* L4, A4, ETC1 */
+    }
+    return (size_t)w * (size_t)h * (size_t)bpp / 8;
+}
+
+static bool is_pow2(int v) { return v > 0 && (v & (v - 1)) == 0; }
 
 /* ---------------- caps / screens ---------------- */
 
@@ -89,27 +120,48 @@ void plat_gfx_get_caps(PlatGfxCaps* out)
     out->supports_stereo     = true;
 }
 
+/* Screen targets are bound lazily. C3D_RenderTargetClear has to run before
+ * C3D_FrameDrawOn for that target, but the game calls begin_screen first and
+ * clear after. So begin_screen only records the target; the first clear, draw,
+ * viewport or scissor call actually binds it. Call order per screen must be:
+ * begin_screen, [clear], then everything else. A clear after the target has
+ * been bound (by a draw or viewport call) is ignored. */
+static C3D_RenderTarget* g_pending;
+
+static void activate_target(void)
+{
+    if (!g_pending) return;
+    C3D_FrameDrawOn(g_pending);
+    g_pending = NULL;
+}
+
 void plat_gfx_begin_screen(PlatScreen s)
 {
-    C3D_FrameDrawOn(s == SCREEN_TOP ? g_top : g_bottom);
+    g_pending = (s == SCREEN_TOP) ? g_top : g_bottom;
 }
 
 void plat_gfx_clear(uint32_t rgba)
 {
-    /* TODO: C3D_RenderTargetClear must run before C3D_FrameDrawOn for that
-     * target. Restructure frame begin/end so each screen is cleared first. */
-    (void)rgba;
+    if (!g_pending) return;
+    C3D_RenderTargetClear(g_pending, C3D_CLEAR_ALL, rgba, 0);   /* rgba is 0xRRGGBBAA */
+    activate_target();
 }
 
 void plat_gfx_set_viewport(int x, int y, int w, int h)
 {
-    /* TODO: C3D_SetViewport(y, x, h, w) (3DS framebuffers are rotated 90 degrees). */
-    (void)x;(void)y;(void)w;(void)h;
+    activate_target();
+    /* Framebuffers are rotated 90 degrees: landscape (x, y, w, h) becomes (y, x, h, w).
+     * UNVERIFIED: the origin/direction of y. */
+    C3D_SetViewport((u32)y, (u32)x, (u32)h, (u32)w);
 }
+
 void plat_gfx_set_scissor(bool enable, int x, int y, int w, int h)
 {
-    /* TODO: C3D_SetScissor(mode, ...) with the same rotation caveat. */
-    (void)enable;(void)x;(void)y;(void)w;(void)h;
+    activate_target();
+    if (!enable) { C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0); return; }
+    /* Same rotation as the viewport: left, top, right, bottom in framebuffer coordinates.
+     * UNVERIFIED. */
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)y, (u32)x, (u32)(y + h), (u32)(x + w));
 }
 void plat_gfx_set_stereo(float separation)
 {
@@ -120,32 +172,124 @@ void plat_gfx_set_stereo(float separation)
 
 /* ---------------- textures / meshes ---------------- */
 
+#define MAX_TEXTURES 256
+#define MAX_MESHES   512
+
+typedef struct { bool used; C3D_Tex tex; } TexSlot;
+static TexSlot g_tex[MAX_TEXTURES];
+
+/* `data` must already be in the native 3DS layout for `fmt` (8x8 Morton-tiled,
+ * as written by tools/assetconv), exactly w*h*bits-per-pixel/8 bytes. Mipmaps are
+ * not supported yet (sampler->mipmaps is ignored). w and h: powers of two, 8..1024. */
 PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
                                     PlatTexFormat fmt, const PlatSampler* sampler)
 {
-    (void)data;(void)w;(void)h;(void)sampler;
-    (void)k_map_tex_format;
-    /* TODO: C3D_Tex in linear memory, C3D_TexInit(tex, w, h, map_tex_format(fmt)),
-     * C3D_TexUpload with converter-produced swizzled data, sampler -> C3D_TexSetFilter / SetWrap. */
-    (void)fmt;
+    if (!data || !is_pow2(w) || !is_pow2(h) || w < 8 || h < 8 || w > 1024 || h > 1024)
+        return PLAT_TEXTURE_NONE;
+    for (int i = 0; i < MAX_TEXTURES; i++) {
+        if (g_tex[i].used) continue;
+        C3D_Tex* t = &g_tex[i].tex;
+        if (!C3D_TexInit(t, (u16)w, (u16)h, map_tex_format(fmt))) return PLAT_TEXTURE_NONE;
+        C3D_TexLoadImage(t, data, GPU_TEXFACE_2D, 0);
+        if (sampler) {
+            C3D_TexSetFilter(t, map_filter(sampler->mag_filter), map_filter(sampler->min_filter));
+            C3D_TexSetWrap(t, map_wrap(sampler->wrap_s), map_wrap(sampler->wrap_t));
+        }
+        g_tex[i].used = true;
+        return (PlatTexture)(i + 1);
+    }
     return PLAT_TEXTURE_NONE;
 }
-void plat_gfx_texture_destroy(PlatTexture t) { (void)t; }
+
+void plat_gfx_texture_destroy(PlatTexture t)
+{
+    if (t == PLAT_TEXTURE_NONE || t > MAX_TEXTURES || !g_tex[t - 1].used) return;
+    C3D_TexDelete(&g_tex[t - 1].tex);
+    g_tex[t - 1].used = false;
+}
+
 bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h)
 { (void)dst;(void)x;(void)y;(void)w;(void)h; /* TODO: render-to-texture via C3D_FrameBufTex */ return false; }
 
+typedef struct {
+    bool        used;
+    void*       vbo;      /* PlatCanonVertex[], linear memory */
+    uint16_t*   ibo;      /* triangle list, linear memory */
+    int         index_count;
+    C3D_BufInfo buf;
+} MeshSlot;
+static MeshSlot g_mesh[MAX_MESHES];
+static C3D_AttrInfo g_attr;
+static bool g_attr_ready;
+
+static void attr_setup(void)
+{
+    if (g_attr_ready) return;
+    AttrInfo_Init(&g_attr);
+    AttrInfo_AddLoader(&g_attr, 0, GPU_FLOAT, 3);           /* v0: position */
+    AttrInfo_AddLoader(&g_attr, 1, GPU_FLOAT, 2);           /* v1: texcoord0 */
+    AttrInfo_AddLoader(&g_attr, 2, GPU_UNSIGNED_BYTE, 4);   /* v2: color, raw 0..255, scaled in the shader */
+    g_attr_ready = true;
+}
+
+/* Every mesh is converted to the canonical vertex (PlatCanonVertex) and a triangle
+ * list, so one attribute setup and one shader draw everything. Lines and points are
+ * not supported (returns PLAT_MESH_NONE), nor are out-of-range indices or more than
+ * 65535 vertices. */
 PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
                               const PlatVertexLayout* layout,
                               const uint16_t* indices, int index_count,
                               PlatPrimitive prim)
 {
-    (void)vertices;(void)vertex_count;(void)layout;(void)indices;(void)index_count;(void)prim;
-    /* TODO: copy into linearAlloc'd buffer; AttrInfo_AddLoader per attribute from `layout`;
-     * for anything but triangle lists, convert with plat_mesh_triangulate()
-     * (platform/meshutil.h); to bound per-draw vertex counts, plat_mesh_split(). */
-    return PLAT_MESH_NONE;
+    if (!vertices || !layout || vertex_count <= 0 || vertex_count > 65535) return PLAT_MESH_NONE;
+    int n = indices ? index_count : vertex_count;
+    int cap = plat_mesh_max_triangle_indices(prim, n);
+    if (cap <= 0) return PLAT_MESH_NONE;
+
+    int slot = -1;
+    for (int i = 0; i < MAX_MESHES; i++) if (!g_mesh[i].used) { slot = i; break; }
+    if (slot < 0) return PLAT_MESH_NONE;
+
+    uint16_t* tris = (uint16_t*)malloc((size_t)cap * sizeof(uint16_t));
+    if (!tris) return PLAT_MESH_NONE;
+    int nout = plat_mesh_triangulate(prim, indices, n, tris, cap);
+    bool ok = nout > 0;
+    for (int i = 0; ok && i < nout; i++) ok = tris[i] < vertex_count;
+    if (!ok) { free(tris); return PLAT_MESH_NONE; }
+
+    size_t vbytes = (size_t)vertex_count * PLAT_CANON_VERTEX_BYTES;
+    size_t ibytes = (size_t)nout * sizeof(uint16_t);
+    void* vbo = linearAlloc(vbytes);
+    uint16_t* ibo = (uint16_t*)linearAlloc(ibytes);
+    if (!vbo || !ibo || !plat_mesh_repack(vertices, vertex_count, layout, (PlatCanonVertex*)vbo)) {
+        if (vbo) linearFree(vbo);
+        if (ibo) linearFree(ibo);
+        free(tris);
+        return PLAT_MESH_NONE;
+    }
+    memcpy(ibo, tris, ibytes);
+    free(tris);
+    GSPGPU_FlushDataCache(vbo, (u32)vbytes);
+    GSPGPU_FlushDataCache(ibo, (u32)ibytes);
+
+    MeshSlot* m = &g_mesh[slot];
+    m->used = true;
+    m->vbo = vbo;
+    m->ibo = ibo;
+    m->index_count = nout;
+    BufInfo_Init(&m->buf);
+    BufInfo_Add(&m->buf, vbo, PLAT_CANON_VERTEX_BYTES, 3, 0x210);   /* attributes 0,1,2 in memory order */
+    return (PlatMesh)(slot + 1);
 }
-void plat_gfx_mesh_destroy(PlatMesh m) { (void)m; }
+
+void plat_gfx_mesh_destroy(PlatMesh h)
+{
+    if (h == PLAT_MESH_NONE || h > MAX_MESHES || !g_mesh[h - 1].used) return;
+    MeshSlot* m = &g_mesh[h - 1];
+    linearFree(m->vbo);
+    linearFree(m->ibo);
+    memset(m, 0, sizeof *m);
+}
 
 /* ---------------- render state (implemented) ---------------- */
 
@@ -266,12 +410,34 @@ PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int co
         C3D_TexEnvScale(env, C3D_Alpha, map_scale(am[i].scale));
         /* TODO: C3D_TexEnvColor(env, packed konst_color) when KONST is used. */
     }
-    /* TODO: neutralize unused stages (count..5) with a pass-through stage. */
+    /* Stages past `count` may hold an older combiner: reset them to the default
+     * (previous-stage passthrough). */
+    for (int i = count; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
     return PLAT_COMBINER_OK;
 }
 
 void plat_gfx_bind_texture(int unit, PlatTexture t, const PlatSampler* sampler_override)
-{ (void)unit;(void)t;(void)sampler_override; /* TODO: C3D_TexBind(unit, tex) */ }
+{
+    if (unit < 0 || unit > 2) return;
+    if (t == PLAT_TEXTURE_NONE || t > MAX_TEXTURES || !g_tex[t - 1].used) {
+        C3D_TexBind(unit, NULL);
+        return;
+    }
+    C3D_Tex* tex = &g_tex[t - 1].tex;
+    if (sampler_override) {      /* note: changes the texture's own sampler state */
+        C3D_TexSetFilter(tex, map_filter(sampler_override->mag_filter), map_filter(sampler_override->min_filter));
+        C3D_TexSetWrap(tex, map_wrap(sampler_override->wrap_s), map_wrap(sampler_override->wrap_t));
+    }
+    C3D_TexBind(unit, tex);
+}
 
-void plat_gfx_draw(PlatMesh m)
-{ (void)m; /* TODO: bind attr info + buffer, C3D_DrawElements / C3D_DrawArrays */ }
+void plat_gfx_draw(PlatMesh h)
+{
+    if (h == PLAT_MESH_NONE || h > MAX_MESHES || !g_mesh[h - 1].used) return;
+    activate_target();
+    attr_setup();
+    MeshSlot* m = &g_mesh[h - 1];
+    C3D_SetAttrInfo(&g_attr);
+    C3D_SetBufInfo(&m->buf);
+    C3D_DrawElements(GPU_TRIANGLES, m->index_count, C3D_UNSIGNED_SHORT, m->ibo);
+}

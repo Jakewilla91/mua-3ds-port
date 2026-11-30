@@ -1,6 +1,7 @@
 #include "platform/meshutil.h"
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 
 int plat_mesh_max_triangle_indices(PlatPrimitive prim, int count)
 {
@@ -119,4 +120,83 @@ int plat_mesh_split(const uint16_t* tris, int index_count, int max_chunk_vertice
     free(stamp);
     free(local);
     return nch;
+}
+
+/* ------------------------------------------------------------ repacking */
+static int comp_size(PlatCompType t)
+{
+    switch (t) {
+        case PLAT_COMP_F32: return 4;
+        case PLAT_COMP_S16: return 2;
+        case PLAT_COMP_S8:
+        case PLAT_COMP_U8:  return 1;
+        default:            return 0;
+    }
+}
+
+static bool attr_ok(const PlatAttr* a, int stride)
+{
+    int sz = comp_size(a->type);
+    if (!sz || a->count < 1 || a->count > 4) return false;
+    return (int)a->offset + sz * a->count <= stride;
+}
+
+/* Read component i of an attribute as a float in "natural" units. */
+static float read_comp(const uint8_t* p, const PlatAttr* a, int i)
+{
+    switch (a->type) {
+        case PLAT_COMP_F32: { float f; memcpy(&f, p + 4 * i, 4); return f; }
+        case PLAT_COMP_S16: { int16_t v; memcpy(&v, p + 2 * i, 2); return a->normalized ? (float)v / 32767.0f : (float)v; }
+        case PLAT_COMP_S8:  { int8_t v = (int8_t)p[i]; return a->normalized ? (float)v / 127.0f : (float)v; }
+        default:            return a->normalized ? (float)p[i] / 255.0f : (float)p[i];
+    }
+}
+
+static uint8_t to_byte(float v, bool unit_range)
+{
+    if (unit_range) v *= 255.0f;
+    if (!(v > 0.0f)) return 0;           /* also catches NaN */
+    if (v >= 255.0f) return 255;
+    return (uint8_t)(v + 0.5f);
+}
+
+bool plat_mesh_repack(const void* src, int vertex_count, const PlatVertexLayout* layout,
+                      PlatCanonVertex* dst)
+{
+    if (!src || !dst || !layout || vertex_count < 0 || layout->stride == 0) return false;
+    const PlatAttr* pos = &layout->attr[PLAT_ATTR_POSITION];
+    const PlatAttr* uv  = &layout->attr[PLAT_ATTR_TEXCOORD0];
+    const PlatAttr* col = &layout->attr[PLAT_ATTR_COLOR0];
+    int stride = layout->stride;
+
+    if (!pos->present || pos->normalized || !attr_ok(pos, stride)) return false;
+    if (uv->present && !attr_ok(uv, stride)) return false;
+    if (col->present && !attr_ok(col, stride)) return false;
+
+    /* Colors are "unit range" (0..1 -> 0..255) when float or normalized. */
+    bool col_unit = col->present && (col->type == PLAT_COMP_F32 || col->normalized);
+
+    const uint8_t* base = (const uint8_t*)src;
+    for (int v = 0; v < vertex_count; v++) {
+        const uint8_t* vp = base + (size_t)v * stride;
+        PlatCanonVertex* o = &dst[v];
+
+        o->pos[0] = read_comp(vp + pos->offset, pos, 0);
+        o->pos[1] = read_comp(vp + pos->offset, pos, 1 < pos->count ? 1 : 0);
+        o->pos[2] = pos->count >= 3 ? read_comp(vp + pos->offset, pos, 2) : 0.0f;
+        if (pos->count < 2) o->pos[1] = 0.0f;
+
+        o->uv[0] = o->uv[1] = 0.0f;
+        if (uv->present) {
+            o->uv[0] = read_comp(vp + uv->offset, uv, 0);
+            o->uv[1] = uv->count >= 2 ? read_comp(vp + uv->offset, uv, 1) : 0.0f;
+        }
+
+        for (int k = 0; k < 4; k++) o->color[k] = 255;
+        if (col->present) {
+            for (int k = 0; k < 4 && k < col->count; k++)
+                o->color[k] = to_byte(read_comp(vp + col->offset, col, k), col_unit);
+        }
+    }
+    return true;
 }

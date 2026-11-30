@@ -135,8 +135,96 @@ static void test_split_edges(void)
     }
 }
 
+static void test_repack(void)
+{
+    /* A source layout deliberately unlike the canonical one: s16 pos, u8 color first,
+     * normalized s16 uv, extra padding bytes. stride 16. */
+    typedef struct { uint8_t c[4]; int16_t p[3]; int16_t uv[2]; uint8_t pad[2]; } Src;
+    CHECK(sizeof(Src) == 16);
+    CHECK(sizeof(PlatCanonVertex) == PLAT_CANON_VERTEX_BYTES);
+    Src s[2] = {
+        { { 255, 128, 0, 64 }, { 10, -20, 30 }, { 32767, -32767 }, { 0, 0 } },
+        { { 0, 0, 0, 0 },      { 0, 0, 0 },     { 0, 0 },          { 0, 0 } },
+    };
+    PlatVertexLayout L; memset(&L, 0, sizeof L);
+    L.stride = 16;
+    L.attr[PLAT_ATTR_COLOR0]    = (PlatAttr){ true, PLAT_COMP_U8,  4, true,  0 };
+    L.attr[PLAT_ATTR_POSITION]  = (PlatAttr){ true, PLAT_COMP_S16, 3, false, 4 };
+    L.attr[PLAT_ATTR_TEXCOORD0] = (PlatAttr){ true, PLAT_COMP_S16, 2, true,  10 };
+    PlatCanonVertex o[2];
+    CHECK(plat_mesh_repack(s, 2, &L, o));
+    CHECK(o[0].pos[0] == 10.0f && o[0].pos[1] == -20.0f && o[0].pos[2] == 30.0f);
+    CHECK(o[0].uv[0] == 1.0f && o[0].uv[1] == -1.0f);
+    CHECK(o[0].color[0] == 255 && o[0].color[1] == 128 && o[0].color[2] == 0 && o[0].color[3] == 64);
+    CHECK(o[1].color[3] == 0);
+
+    { /* float position (2 comps), no uv, no color -> z 0, uv 0, white */
+        float f[4] = { 1.5f, -2.5f, 3.0f, 4.0f };
+        PlatVertexLayout F; memset(&F, 0, sizeof F);
+        F.stride = 8;
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 2, false, 0 };
+        PlatCanonVertex q[2];
+        CHECK(plat_mesh_repack(f, 2, &F, q));
+        CHECK(q[1].pos[0] == 3.0f && q[1].pos[1] == 4.0f && q[1].pos[2] == 0.0f);
+        CHECK(q[0].uv[0] == 0.0f && q[0].uv[1] == 0.0f);
+        CHECK(q[0].color[0] == 255 && q[0].color[1] == 255 && q[0].color[2] == 255 && q[0].color[3] == 255);
+    }
+    { /* float color: clamp, round, NaN -> 0; 3 components leave alpha opaque */
+        float f[3 + 3] = { 0, 0, 0, 2.0f, -1.0f, 0.5f };
+        PlatVertexLayout F; memset(&F, 0, sizeof F);
+        F.stride = 24;
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 0 };
+        F.attr[PLAT_ATTR_COLOR0]   = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 12 };
+        uint8_t buf[24]; memcpy(buf, f, 24);
+        PlatCanonVertex q[1];
+        CHECK(plat_mesh_repack(buf, 1, &F, q));
+        CHECK(q[0].color[0] == 255 && q[0].color[1] == 0 && q[0].color[2] == 128 && q[0].color[3] == 255);
+        float nanv = 0.0f / (volatile float){ 0.0f };
+        memcpy(buf + 12, &nanv, 4);
+        CHECK(plat_mesh_repack(buf, 1, &F, q));
+        CHECK(q[0].color[0] == 0);
+    }
+    { /* raw (non-normalized) u8 color is clamped to bytes as is */
+        uint8_t b[16]; memset(b, 0, sizeof b);
+        float z[3] = { 0, 0, 0 }; memcpy(b, z, 12);
+        b[12] = 200; b[13] = 7; b[14] = 255; b[15] = 1;
+        PlatVertexLayout F; memset(&F, 0, sizeof F);
+        F.stride = 16;
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 0 };
+        F.attr[PLAT_ATTR_COLOR0]   = (PlatAttr){ true, PLAT_COMP_U8,  4, false, 12 };
+        PlatCanonVertex q[1];
+        CHECK(plat_mesh_repack(b, 1, &F, q));
+        CHECK(q[0].color[0] == 200 && q[0].color[1] == 7 && q[0].color[2] == 255 && q[0].color[3] == 1);
+    }
+    { /* rejections, and dst untouched on failure */
+        float f[3] = { 1, 2, 3 };
+        PlatVertexLayout F; memset(&F, 0, sizeof F);
+        F.stride = 12;
+        PlatCanonVertex q[1]; memset(q, 0x5A, sizeof q);
+        CHECK(!plat_mesh_repack(f, 1, &F, q));                              /* no position */
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 3, true, 0 };
+        CHECK(!plat_mesh_repack(f, 1, &F, q));                              /* normalized position */
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 4 };
+        CHECK(!plat_mesh_repack(f, 1, &F, q));                              /* runs past the stride */
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 0, false, 0 };
+        CHECK(!plat_mesh_repack(f, 1, &F, q));                              /* zero components */
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 0 };
+        F.attr[PLAT_ATTR_COLOR0]   = (PlatAttr){ true, PLAT_COMP_U8,  4, true, 10 };
+        CHECK(!plat_mesh_repack(f, 1, &F, q));                              /* color past the stride */
+        F.attr[PLAT_ATTR_COLOR0].present = false;
+        CHECK(!plat_mesh_repack(NULL, 1, &F, q));
+        CHECK(!plat_mesh_repack(f, 1, &F, NULL));
+        F.stride = 0;
+        CHECK(!plat_mesh_repack(f, 1, &F, q));
+        CHECK(((uint8_t*)q)[0] == 0x5A);
+        F.stride = 12;
+        CHECK(plat_mesh_repack(f, 0, &F, q));                               /* zero vertices is fine */
+    }
+}
+
 int main(void)
 {
+    test_repack();
     test_triangulate();
     test_split(200, 300, 20);
     test_split(500, 60, 3);

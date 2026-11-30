@@ -1,12 +1,13 @@
 ; Basic PICA200 vertex shader: position * modelview * projection,
 ; texcoord 0 and vertex color passed through.
-; Attribute layout (set up by the mesh path): v0 = position (3 floats),
-; v1 = texcoord0 (2 floats), v2 = color (4 normalized bytes).
+; Attribute layout (the one fixed format from plat_mesh_repack, set up in gfx_n3ds.c):
+; v0 = position (3 floats), v1 = texcoord0 (2 floats), v2 = color (4 unsigned bytes).
 ; Uniforms: modelview and projection, 4 rows each (see shader_n3ds.c).
 
 .fvec projection[4], modelview[4]
 
 .constf consts(0.0, 1.0, 0.0, 0.0)
+.constf colscale(0.00392156862, 0.00392156862, 0.00392156862, 0.00392156862)
 .alias  ones consts.yyyy
 
 .out outpos position
@@ -35,7 +36,8 @@
     dp4 outpos.w, projection[3], r1
 
     mov outtc0, intex
-    mov outclr, inclr
+    ; vertex colors are fetched as raw bytes (0..255): scale to 0..1
+    mul outclr, colscale, inclr
 
     end
 .end

@@ -56,4 +56,31 @@ int plat_mesh_split(const uint16_t* tris, int index_count, int max_chunk_vertice
                     uint16_t* out_indices, uint16_t* out_vertex_map,
                     PlatMeshChunk* chunks, int max_chunks);
 
+/* ---- vertex repacking ----
+ * The 3DS backend draws every mesh from one fixed vertex format so a single
+ * attribute setup and shader serve them all. */
+#define PLAT_CANON_VERTEX_BYTES 24
+typedef struct {
+    float   pos[3];       /* offset 0 */
+    float   uv[2];        /* offset 12 */
+    uint8_t color[4];     /* offset 20, RGBA, 0..255 */
+} PlatCanonVertex;        /* exactly PLAT_CANON_VERTEX_BYTES, no padding */
+
+/* Convert vertex_count vertices from `layout` into PlatCanonVertex.
+ *
+ *   position   required; 2 components get z = 0; 3 or 4 components use xyz.
+ *   texcoord0  optional; missing -> (0, 0).
+ *   color0     optional; missing -> opaque white; 3 components get alpha 255.
+ *
+ * Component types: F32 as is; S16/S8/U8 are taken as raw integers, or scaled to
+ * 0..1 (unsigned) / -1..1 (signed) when `normalized` is set. Colors end up as
+ * bytes: float and normalized values are clamped to 0..1 and rounded, raw
+ * integers are clamped to 0..255. Position must not be normalized (rejected).
+ *
+ * dst needs vertex_count * PLAT_CANON_VERTEX_BYTES bytes. Returns false on a
+ * missing/invalid position, bad component counts (1..4), an attribute that does
+ * not fit inside the stride, or NULL pointers. dst is not written on failure. */
+bool plat_mesh_repack(const void* src, int vertex_count, const PlatVertexLayout* layout,
+                      PlatCanonVertex* dst);
+
 #endif /* PLATFORM_MESHUTIL_H */

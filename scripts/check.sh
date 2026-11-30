@@ -23,7 +23,7 @@ ctest --test-dir "$tmp/host" --output-on-failure
 
 step "ASan + UBSan build + ctest"
 cmake -S . -B "$tmp/san" -DCMAKE_BUILD_TYPE=Debug \
-  -DCMAKE_C_FLAGS="-Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" >/dev/null
+  -DCMAKE_C_FLAGS="-Werror -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer" >/dev/null
 cmake --build "$tmp/san" -j >/dev/null
 ctest --test-dir "$tmp/san" --output-on-failure
 
