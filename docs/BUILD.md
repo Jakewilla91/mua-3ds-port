@@ -29,17 +29,24 @@ errors on the first run; they are the point.
 |---|---|---|
 | `host` | `scripts/check.sh --no-3ds` | yes |
 | `n3ds-compile` | `scripts/compile_3ds.sh` in `devkitpro/devkitarm` | yes |
-| `n3ds-link` | `make` | **no** (`continue-on-error`) |
+| `n3ds-link` | `make`: picasso shader, link, `.smdh`, `.3dsx` (uploaded as artifact `mua3ds-3dsx`) | yes |
+
+All three pass as of the last push. That shows the 3DS code compiles and links against the
+real libctru/citro3d and that `shaders/vshader.v.pica` assembles. It does **not** show that
+anything runs.
+
+## Shader build
+
+`shaders/*.v.pica` -> `picasso` -> `.shbin` -> `bin2s` -> assembly + `<name>_shbin.h`, linked
+in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in another
+`.v.pica`; the Makefile picks it up.
 
 ## Known gaps
 
-- **Not run here.** The sandbox this was written in has no Docker daemon, no network and no
-  devkitPro, so `compile_3ds.sh`, `docker-3ds.sh` and the workflow file have never executed.
-  Only `check.sh` and the host build have been run. Treat the rest as unverified until the
-  first CI run.
-- **The Makefile cannot link yet.** It is a trimmed template without the pattern rules for
-  `.3dsx`/`.smdh`/romfs. Copy the rules from the devkitPro `3ds-examples` template, then make
-  the `n3ds-link` job blocking. The vertex shader (`.pica` to `.shbin`) is also still missing.
-- **No emulator test.** Nothing launches the `.3dsx` in Azahar/Citra. Add a headless smoke run
-  once a link succeeds.
+- **Never run.** No emulator or hardware test yet. Download the `mua3ds-3dsx` artifact from a
+  CI run and try it in Azahar. Unverified on a real run: the shader's uniform row layout, the
+  90 degree projection rotation (see the comment in `shader_n3ds.c`), and the vertex attribute
+  layout the shader expects (v0 position, v1 texcoord0, v2 color).
+- **Mesh drawing is still a TODO** in `gfx_n3ds.c`, so even a running build draws nothing yet.
+- **No `.cia` packaging**, no `.t3x` textures, no geometry shader.
 - **No golden-image test** for the graphics path; the host backend is headless.
