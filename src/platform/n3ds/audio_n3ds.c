@@ -86,7 +86,7 @@ static void sanitize(PlatPlayParams* p)
     if (!(p->pan >= -1.0f)) p->pan = -1.0f;
     if (p->pan > 1.0f) p->pan = 1.0f;
     if (!(p->pitch >= 0.01f)) p->pitch = 0.01f;
-    if ((int)p->bus < 0 || p->bus >= PLAT_BUS_COUNT) p->bus = PLAT_BUS_SFX;
+    if ((unsigned)p->bus >= (unsigned)PLAT_BUS_COUNT) p->bus = PLAT_BUS_SFX;
     if (p->loop != PLAT_LOOP_OFF && p->loop != PLAT_LOOP_ON) p->loop = PLAT_LOOP_DEFAULT;
 }
 
@@ -384,7 +384,7 @@ void plat_audio_set_master_volume(float volume)
 void plat_audio_set_bus_volume(PlatAudioBus bus, float volume)
 {
     ensure();
-    if ((int)bus < 0 || bus >= PLAT_BUS_COUNT) return;
+    if ((unsigned)bus >= (unsigned)PLAT_BUS_COUNT) return;
     g.bus[bus] = volume >= 0.0f ? (volume > 1.0f ? 1.0f : volume) : 0.0f;
     remix_all();
 }
