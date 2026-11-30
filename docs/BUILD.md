@@ -44,9 +44,11 @@ in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in 
 ## Known gaps
 
 - **Never run.** No emulator or hardware test yet. Download the `mua3ds-3dsx` artifact from a
-  CI run and try it in Azahar. Unverified on a real run: the shader's uniform row layout, the
-  90 degree projection rotation (see the comment in `shader_n3ds.c`), and the vertex attribute
-  layout the shader expects (v0 position, v1 texcoord0, v2 color).
+  CI run and try it in Azahar. Seen working in Azahar: startup, clear colors on both screens, the
+  test triangle (shader, mesh path, combiner, texture bind), and the vertex color attribute. The
+  projection rotation was fixed after the first run (see `shader_n3ds.c`). Still unverified:
+  re-check the rotation with a real perspective matrix, the viewport/scissor rotation, depth
+  convention, tiled texture layouts, and everything on real hardware.
 - **Drawing is implemented but unrun**: meshes (repacked to one canonical vertex format by `plat_mesh_repack`, unit-tested on the host), textures, clear, viewport and scissor. Still TODO in `gfx_n3ds.c`: stereo, lighting, fog, KONST combiner colors, texture matrices, render-to-texture, mipmaps, line/point primitives.
 - **Per-screen call order**: `begin_screen`, optional `clear`, then everything else. A clear after a draw/viewport call is ignored (see the comment above `activate_target`).
 - **Texture data contract**: `plat_gfx_texture_create` wants native 3DS layout (tiled), as the converter writes it; raw linear RGBA8 will look scrambled.

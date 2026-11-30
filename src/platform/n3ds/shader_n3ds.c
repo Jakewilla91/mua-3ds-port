@@ -1,12 +1,13 @@
 /* Vertex shader setup for the 3DS backend.
  *
- * STATUS: compiled in CI, never run. Two assumptions to check on hardware:
+ * STATUS: compiled in CI; the test triangle has been seen drawing on Azahar.
  *   - uniform rows: row i of a column-major matrix is (m[i], m[4+i], m[8+i], m[12+i]),
- *     uploaded with C3D_FVUnifSet (which takes x,y,z,w in logical order).
+ *     uploaded with C3D_FVUnifSet (x,y,z,w in logical order). Consistent with what
+ *     was seen on screen (a pure rotation, no shear or stray flip).
  *   - screen rotation: the 3DS framebuffers are rotated 90 degrees, so the
- *     projection gets a 90 degree Z rotation. The sign/side below is a guess
- *     based on how citro3d's *Tilt helpers behave; if the picture comes out
- *     rotated or mirrored, change it here and nowhere else. */
+ *     projection gets a 90 degree Z rotation, fixed below after the first Azahar
+ *     run showed the first guess 180 degrees off. Only seen on one emulator with an
+ *     identity projection, so re-check with a real perspective projection and on hardware. */
 
 #include "shader_n3ds.h"
 #include "platform/platform.h"
@@ -65,11 +66,13 @@ void n3ds_shader_set_projection(const float m[16])
 {
     if (!g_ready) return;
     /* Rotate clip space by 90 degrees about Z for the sideways framebuffer:
-     * (x, y) -> (-y, x). Row-wise: new row0 = -old row1, new row1 = old row0. */
+     * (x, y) -> (y, -x). Row-wise: new row0 = old row1, new row1 = -old row0.
+     * Checked on Azahar with an upright test triangle: the opposite rotation,
+     * (x, y) -> (-y, x), drew it turned 180 degrees (point down, left/right swapped). */
     float r0[4], r1[4];
     for (int c = 0; c < 4; c++) { r0[c] = m[4 * c + 0]; r1[c] = m[4 * c + 1]; }
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_proj + 0, -r1[0], -r1[1], -r1[2], -r1[3]);
-    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_proj + 1,  r0[0],  r0[1],  r0[2],  r0[3]);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_proj + 0,  r1[0],  r1[1],  r1[2],  r1[3]);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_proj + 1, -r0[0], -r0[1], -r0[2], -r0[3]);
     for (int i = 2; i < 4; i++)
         C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_proj + i, m[i], m[4 + i], m[8 + i], m[12 + i]);
 }
