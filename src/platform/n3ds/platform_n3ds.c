@@ -2,6 +2,7 @@
  * Each TODO is a work item; see docs/PLAN.md milestones 3-5. */
 
 #include "platform/platform.h"
+#include "shader_n3ds.h"
 #include <3ds.h>
 #include <citro3d.h>
 #include <stdio.h>
@@ -25,12 +26,14 @@ bool plat_init(void)
     if (R_SUCCEEDED(ndspInit())) ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     APT_CheckNew3DS(&g_is_new3ds);
     if (g_is_new3ds) osSetSpeedupEnable(true);   /* 804 MHz */
-    /* TODO: shader (shbin) setup, vertex attribute layout, TEV/combiner defaults. */
+    if (!n3ds_shader_init()) return false;
+    /* TODO: vertex attribute layout, TEV/combiner defaults. */
     return true;
 }
 
 void plat_shutdown(void)
 {
+    n3ds_shader_exit();
     ndspExit();
     romfsExit();
     C3D_Fini();

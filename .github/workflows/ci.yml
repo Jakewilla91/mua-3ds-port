@@ -28,3 +28,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mua3ds-3dsx
+          path: build-3ds/mua3ds.3dsx

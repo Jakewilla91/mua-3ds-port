@@ -10,6 +10,7 @@
 #include <3ds.h>
 #include <citro3d.h>
 #include <string.h>
+#include "shader_n3ds.h"
 
 extern C3D_RenderTarget* g_top;
 extern C3D_RenderTarget* g_bottom;
@@ -189,9 +190,9 @@ void plat_gfx_set_fog(const PlatFog* fog)
 void plat_gfx_set_lighting(const PlatLightState* ls)
 { (void)ls; /* TODO: C3D_LightEnv + C3D_Light per entry; PICA lighting is LUT-based */ }
 void plat_gfx_set_modelview(const float m[16])
-{ (void)m; /* TODO: upload to the vertex shader's modelview uniform */ }
+{ n3ds_shader_set_modelview(m); }
 void plat_gfx_set_projection(const float m[16])
-{ (void)m; /* TODO: upload to projection uniform; account for the rotated screen */ }
+{ n3ds_shader_set_projection(m); }
 void plat_gfx_set_texture_matrix(int unit, const float m[16])
 { (void)unit;(void)m; /* TODO: shader uniform per unit, or pre-bake into UVs offline */ }
 
