@@ -14,9 +14,17 @@ CC="$DEVKITARM/bin/arm-none-eabi-gcc"
 OUT="${1:-build-3ds-check}"
 mkdir -p "$OUT"
 
+# Generated shader headers (same steps as the Makefile) so shader_n3ds.c can include them.
+for pica in shaders/*.v.pica; do
+  name="$(basename "$pica" .v.pica)"
+  "$DEVKITPRO/tools/bin/picasso" -o "$OUT/$name.shbin" "$pica"
+  "$DEVKITPRO/tools/bin/bin2s" -a 4 -H "$OUT/${name}_shbin.h" "$OUT/$name.shbin" > "$OUT/$name.shbin.s"
+  echo "ok    $pica (assembled)"
+done
+
 ARCH="-march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft"
 FLAGS="-std=gnu11 -Wall -Wextra -O2 -mword-relocations -ffunction-sections $ARCH -D__3DS__ \
-  -Iinclude -I$DEVKITPRO/libctru/include -I$DEVKITPRO/portlibs/3ds/include"
+  -Iinclude -I$OUT -Isrc/platform/n3ds -I$DEVKITPRO/libctru/include -I$DEVKITPRO/portlibs/3ds/include"
 
 fail=0
 for f in src/main.c src/game/*.c src/platform/common/*.c src/platform/n3ds/*.c; do

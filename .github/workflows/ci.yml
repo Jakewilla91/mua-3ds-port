@@ -19,12 +19,10 @@ jobs:
       - name: Compile 3DS sources (no link)
         run: bash scripts/compile_3ds.sh build-3ds-check
 
-  # Full link via the Makefile. Not required to pass until the Makefile has the
-  # complete devkitPro template rules (see docs/BUILD.md).
+  # Full build via the Makefile: picasso shader, link, .smdh, .3dsx (uploaded as an artifact).
   n3ds-link:
     runs-on: ubuntu-latest
     container: devkitpro/devkitarm:latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - run: make
