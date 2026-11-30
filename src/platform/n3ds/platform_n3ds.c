@@ -5,6 +5,7 @@
 #include "shader_n3ds.h"
 #include <3ds.h>
 #include <citro3d.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,20 +14,57 @@ C3D_RenderTarget* g_top;
 C3D_RenderTarget* g_bottom;
 static bool g_is_new3ds;
 
+void plat_log(const char* fmt, ...)
+{
+    char buf[256];
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
+    svcOutputDebugString(buf, n);
+}
+
+/* Without this, a failed start just exits and the emulator silently returns to its
+ * game list. Tear down the GPU, bring up a text console, show the message, wait. */
+void plat_fatal(const char* msg)
+{
+    plat_log("FATAL: %s", msg);
+    C3D_Fini();
+    consoleInit(GFX_TOP, NULL);
+    printf("MUA 3DS: startup failed\n\n%s\n\nPress START to exit.\n", msg);
+    while (aptMainLoop()) {
+        hidScanInput();
+        if (hidKeysDown() & KEY_START) break;
+        gfxFlushBuffers();
+        gfxSwapBuffers();
+        gspWaitForVBlank();
+    }
+    gfxExit();
+    exit(1);
+}
+
 bool plat_init(void)
 {
+    plat_log("plat_init: start");
     gfxInitDefault();
     C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
     g_top    = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     g_bottom = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     C3D_RenderTargetSetOutput(g_top,    GFX_TOP,    GFX_LEFT,  GX_TRANSFER_FMT_RGBA8);
     C3D_RenderTargetSetOutput(g_bottom, GFX_BOTTOM, GFX_LEFT,  GX_TRANSFER_FMT_RGBA8);
-    romfsInit();
+    plat_log("plat_init: gfx and citro3d up");
+    plat_log("plat_init: romfsInit -> %08lX", (unsigned long)romfsInit());
     /* [F] fails without dspfirm.cdc on the SD card; the game then runs silent. */
-    if (R_SUCCEEDED(ndspInit())) ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    {
+        Result r = ndspInit();
+        plat_log("plat_init: ndspInit -> %08lX (%s)", (unsigned long)r, R_SUCCEEDED(r) ? "audio on" : "audio off");
+        if (R_SUCCEEDED(r)) ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    }
     APT_CheckNew3DS(&g_is_new3ds);
     if (g_is_new3ds) osSetSpeedupEnable(true);   /* 804 MHz */
-    if (!n3ds_shader_init()) return false;
+    if (!n3ds_shader_init()) plat_fatal("vertex shader failed to load (see log)");
+    plat_log("plat_init: done");
     /* TODO: vertex attribute layout, TEV/combiner defaults. */
     return true;
 }

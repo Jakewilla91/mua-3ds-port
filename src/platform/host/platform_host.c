@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include <time.h>
 
 #define HOST_MAX_FRAMES 120
@@ -25,6 +26,14 @@ void plat_shutdown(void)
     host_audio_report();
     printf("[host] shutdown after %u frames\n", g_frame);
 }
+void plat_log(const char* fmt, ...)
+{
+    va_list ap; va_start(ap, fmt);
+    fputs("[host log] ", stderr); vfprintf(stderr, fmt, ap); fputc('\n', stderr);
+    va_end(ap);
+}
+void plat_fatal(const char* msg) { fprintf(stderr, "[host fatal] %s\n", msg); exit(1); }
+
 bool plat_frame_begin(void) { return g_frame < HOST_MAX_FRAMES; }
 void plat_frame_end(void) { g_frame++; }
 

@@ -9,6 +9,7 @@
  *     rotated or mirrored, change it here and nowhere else. */
 
 #include "shader_n3ds.h"
+#include "platform/platform.h"
 #include <3ds.h>
 #include <citro3d.h>
 #include <string.h>
@@ -24,9 +25,10 @@ bool n3ds_shader_init(void)
 {
     if (g_ready) return true;
     g_dvlb = DVLB_ParseFile((u32*)vshader_shbin, vshader_shbin_size);
-    if (!g_dvlb) return false;
+    if (!g_dvlb) { plat_log("shader: DVLB_ParseFile failed (%u bytes)", (unsigned)vshader_shbin_size); return false; }
     shaderProgramInit(&g_prog);
     if (R_FAILED(shaderProgramSetVsh(&g_prog, &g_dvlb->DVLE[0]))) {
+        plat_log("shader: shaderProgramSetVsh failed");
         DVLB_Free(g_dvlb); g_dvlb = NULL;
         return false;
     }
@@ -34,6 +36,7 @@ bool n3ds_shader_init(void)
     g_loc_proj = shaderInstanceGetUniformLocation(g_prog.vertexShader, "projection");
     g_loc_mv   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "modelview");
     g_ready = g_loc_proj >= 0 && g_loc_mv >= 0;
+    plat_log("shader: uniform locations projection=%d modelview=%d -> %s", g_loc_proj, g_loc_mv, g_ready ? "ok" : "FAILED");
     return g_ready;
 }
 

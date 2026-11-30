@@ -4,8 +4,9 @@
 
 int main(void)
 {
-    if (!plat_init()) return 1;
-    if (!game_init()) { plat_shutdown(); return 1; }
+    if (!plat_init()) plat_fatal("plat_init failed");
+    if (!game_init()) plat_fatal("game_init failed");
+    plat_log("main: entering loop");
 
     uint64_t last = plat_time_ms();
     while (plat_frame_begin()) {

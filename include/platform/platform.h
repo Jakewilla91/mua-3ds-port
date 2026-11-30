@@ -11,6 +11,12 @@
 /* ---- System ---- */
 bool     plat_init(void);
 void     plat_shutdown(void);
+
+/* Diagnostics. plat_log: printf-style, goes to the emulator/debug log on 3DS
+ * (svcOutputDebugString) and stderr on the host. plat_fatal: shows the message
+ * (on the 3DS: on screen, until START is pressed), then exits the program. */
+void     plat_log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+void     plat_fatal(const char* msg) __attribute__((noreturn));
 bool     plat_frame_begin(void);   /* false => quit requested */
 void     plat_frame_end(void);
 uint64_t plat_time_ms(void);
