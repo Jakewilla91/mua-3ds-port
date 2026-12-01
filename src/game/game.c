@@ -88,17 +88,19 @@ bool game_init(void)
 
         /* Two 144 x 144 px squares on the 320 x 240 bottom screen: half-extents 0.45 x 0.6,
          * centred at x = -0.5 and x = +0.5. */
+        /* UVs are in the GX convention (v = 0 at the top), listed bottom-left, bottom-right,
+         * top-right, top-left. The 3DS backend flips v, so the picture is upright. */
         static const Vertex qa[4] = {
-            { { -0.95f, -0.6f, -0.5f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },   /* bottom-left  */
-            { { -0.05f, -0.6f, -0.5f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },   /* bottom-right */
-            { { -0.05f,  0.6f, -0.5f }, { 1.0f, 1.0f }, { 255, 255, 255, 255 } },   /* top-right    */
-            { { -0.95f,  0.6f, -0.5f }, { 0.0f, 1.0f }, { 255, 255, 255, 255 } },   /* top-left     */
+            { { -0.95f, -0.6f, -0.5f }, { 0.0f, 1.0f }, { 255, 255, 255, 255 } },   /* bottom-left  */
+            { { -0.05f, -0.6f, -0.5f }, { 1.0f, 1.0f }, { 255, 255, 255, 255 } },   /* bottom-right */
+            { { -0.05f,  0.6f, -0.5f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },   /* top-right    */
+            { { -0.95f,  0.6f, -0.5f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },   /* top-left     */
         };
         static const Vertex qb[4] = {
-            { {  0.05f, -0.6f, -0.5f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },
-            { {  0.95f, -0.6f, -0.5f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },
-            { {  0.95f,  0.6f, -0.5f }, { 1.0f, 1.0f }, { 255, 255, 255, 255 } },
-            { {  0.05f,  0.6f, -0.5f }, { 0.0f, 1.0f }, { 255, 255, 255, 255 } },
+            { {  0.05f, -0.6f, -0.5f }, { 0.0f, 1.0f }, { 255, 255, 255, 255 } },
+            { {  0.95f, -0.6f, -0.5f }, { 1.0f, 1.0f }, { 255, 255, 255, 255 } },
+            { {  0.95f,  0.6f, -0.5f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },
+            { {  0.05f,  0.6f, -0.5f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },
         };
         g_mesh_quad      = plat_gfx_mesh_create(qa, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);
         g_mesh_quad_etc1 = plat_gfx_mesh_create(qb, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);

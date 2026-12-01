@@ -30,9 +30,9 @@ int plat_tex_morton8(int x, int y);
 size_t plat_tex_rgba8_bytes(int w, int h);
 
 /* Convert a linear top-down RGBA image (bytes R,G,B,A per pixel, row 0 = top) to the
- * native layout above. UV convention that goes with it (seen on Azahar): with uv (0,0)
- * at the bottom-left of a quad, the image appears upright. GX uses v = 0 at the TOP of an
- * image, so game meshes will need v flipped (v' = 1 - v) when they are converted. w and h must be multiples of 8 (and at most 1024).
+ * native layout above. Hardware UV convention that goes with it (seen on Azahar): with
+ * uv (0,0) at the bottom-left of a quad, the image appears upright. The platform interface
+ * itself uses GX coordinates (v = 0 at the top); plat_mesh_repack flips v for the 3DS. w and h must be multiples of 8 (and at most 1024).
  * dst needs plat_tex_rgba8_bytes(w, h) bytes and must not overlap src.
  * Returns false (dst untouched) on bad sizes or NULL pointers. */
 bool plat_tex_tile_rgba8(const uint8_t* rgba, int w, int h, uint8_t* dst);

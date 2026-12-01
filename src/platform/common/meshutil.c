@@ -189,7 +189,9 @@ bool plat_mesh_repack(const void* src, int vertex_count, const PlatVertexLayout*
         o->uv[0] = o->uv[1] = 0.0f;
         if (uv->present) {
             o->uv[0] = read_comp(vp + uv->offset, uv, 0);
-            o->uv[1] = uv->count >= 2 ? read_comp(vp + uv->offset, uv, 1) : 0.0f;
+            /* GX has v = 0 at the TOP of an image, the 3DS hardware has it at the bottom
+             * (seen on Azahar), so flip v. A missing second component reads as 0 first. */
+            o->uv[1] = 1.0f - (uv->count >= 2 ? read_comp(vp + uv->offset, uv, 1) : 0.0f);
         }
 
         for (int k = 0; k < 4; k++) o->color[k] = 255;

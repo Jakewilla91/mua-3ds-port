@@ -154,7 +154,8 @@ static void test_repack(void)
     PlatCanonVertex o[2];
     CHECK(plat_mesh_repack(s, 2, &L, o));
     CHECK(o[0].pos[0] == 10.0f && o[0].pos[1] == -20.0f && o[0].pos[2] == 30.0f);
-    CHECK(o[0].uv[0] == 1.0f && o[0].uv[1] == -1.0f);
+    CHECK(o[0].uv[0] == 1.0f && o[0].uv[1] == 2.0f);     /* v = -1 flips to 1 - (-1) = 2 */
+    CHECK(o[1].uv[0] == 0.0f && o[1].uv[1] == 1.0f);     /* (0, 0) -> (0, 1) */
     CHECK(o[0].color[0] == 255 && o[0].color[1] == 128 && o[0].color[2] == 0 && o[0].color[3] == 64);
     CHECK(o[1].color[3] == 0);
 
@@ -168,6 +169,27 @@ static void test_repack(void)
         CHECK(q[1].pos[0] == 3.0f && q[1].pos[1] == 4.0f && q[1].pos[2] == 0.0f);
         CHECK(q[0].uv[0] == 0.0f && q[0].uv[1] == 0.0f);
         CHECK(q[0].color[0] == 255 && q[0].color[1] == 255 && q[0].color[2] == 255 && q[0].color[3] == 255);
+    }
+    { /* uv v flip: u untouched, v' = 1 - v for float uvs, including out-of-range values */
+        const float f[5 * 2] = { 0.0f, 0.0f,  1.0f, 0.25f,  0.5f, 1.0f,  -0.5f, 1.5f,  2.0f, -1.0f };
+        typedef struct { float p[2]; float uv[2]; } V;
+        V vs[5];
+        for (int i = 0; i < 5; i++) { vs[i].p[0] = vs[i].p[1] = 0.0f; vs[i].uv[0] = f[i * 2]; vs[i].uv[1] = f[i * 2 + 1]; }
+        PlatVertexLayout F; memset(&F, 0, sizeof F);
+        F.stride = sizeof(V);
+        F.attr[PLAT_ATTR_POSITION]  = (PlatAttr){ true, PLAT_COMP_F32, 2, false, 0 };
+        F.attr[PLAT_ATTR_TEXCOORD0] = (PlatAttr){ true, PLAT_COMP_F32, 2, false, 8 };
+        PlatCanonVertex q[5];
+        CHECK(plat_mesh_repack(vs, 5, &F, q));
+        CHECK(q[0].uv[0] == 0.0f  && q[0].uv[1] == 1.0f);     /* top-left  -> v = 1 */
+        CHECK(q[1].uv[0] == 1.0f  && q[1].uv[1] == 0.75f);
+        CHECK(q[2].uv[0] == 0.5f  && q[2].uv[1] == 0.0f);     /* v = 1 (bottom) -> v = 0 */
+        CHECK(q[3].uv[0] == -0.5f && q[3].uv[1] == -0.5f);
+        CHECK(q[4].uv[0] == 2.0f  && q[4].uv[1] == 2.0f);
+        /* a one-component uv: v reads as 0, so it flips to 1 */
+        F.attr[PLAT_ATTR_TEXCOORD0] = (PlatAttr){ true, PLAT_COMP_F32, 1, false, 8 };
+        CHECK(plat_mesh_repack(vs, 5, &F, q));
+        CHECK(q[1].uv[0] == 1.0f && q[1].uv[1] == 1.0f);
     }
     { /* float color: clamp, round, NaN -> 0; 3 components leave alpha opaque */
         float f[3 + 3] = { 0, 0, 0, 2.0f, -1.0f, 0.5f };

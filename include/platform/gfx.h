@@ -92,7 +92,9 @@ typedef enum { PLAT_COMP_F32, PLAT_COMP_S16, PLAT_COMP_S8, PLAT_COMP_U8 } PlatCo
 typedef struct {
     bool         present;
     PlatCompType type;
-    uint8_t      count;       /* components: 2 or 3 for position, 2 for uv, 4 for color... */
+    uint8_t      count;       /* components: 2 or 3 for position, 2 for uv, 4 for color...
+                               * Texture coordinates use the GX convention: (0,0) is the TOP-left
+                               * of the image, v grows downward. Backends adapt as needed. */
     bool         normalized;  /* integer -> 0..1 / -1..1 */
     uint16_t     offset;      /* bytes from vertex start */
 } PlatAttr;

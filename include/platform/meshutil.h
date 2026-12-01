@@ -62,14 +62,19 @@ int plat_mesh_split(const uint16_t* tris, int index_count, int max_chunk_vertice
 #define PLAT_CANON_VERTEX_BYTES 24
 typedef struct {
     float   pos[3];       /* offset 0 */
-    float   uv[2];        /* offset 12 */
+    float   uv[2];        /* offset 12; hardware convention (v flipped from GX) */
     uint8_t color[4];     /* offset 20, RGBA, 0..255 */
 } PlatCanonVertex;        /* exactly PLAT_CANON_VERTEX_BYTES, no padding */
 
 /* Convert vertex_count vertices from `layout` into PlatCanonVertex.
  *
  *   position   required; 2 components get z = 0; 3 or 4 components use xyz.
- *   texcoord0  optional; missing -> (0, 0).
+ *   texcoord0  optional; missing -> (0, 0). The platform interface uses GX texture
+ *              coordinates (v = 0 at the TOP of the image); the 3DS samples with v = 0 at
+ *              the bottom, so v is flipped here: v' = 1 - v (u is unchanged). Works for
+ *              out-of-range v too (wrap and clamp stay consistent). A missing second
+ *              component reads as 0 before the flip. Any texture matrix would see the
+ *              flipped v.
  *   color0     optional; missing -> opaque white; 3 components get alpha 255.
  *
  * Component types: F32 as is; S16/S8/U8 are taken as raw integers, or scaled to
