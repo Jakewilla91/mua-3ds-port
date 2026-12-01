@@ -9,9 +9,12 @@ Common layout (CONFIRMED on Azahar for RGBA8, same code path for the rest):
   * inside a tile, pixel (x, y), x and y in 0..7, is at the Morton index with x as the
     low bit: x0 y0 x1 y1 x2 y2 (matches src/platform/common/texutil.c).
 
-Per-pixel encodings. Only RGBA8 has been looked at on screen; the others are from memory
-of the PICA200 and are UNVERIFIED (little-endian 16-bit values are written low byte first):
-  RGBA8   4 bytes: A, B, G, R                              CONFIRMED
+Per-pixel encodings. All ten were checked on screen in Azahar with the format probe
+(src/game/game.c page 2, tools/assetconv/gen_format_probe.py): every cell matched what the
+table below predicts, including A8/A4 sampling as black and the nibble order of L4/LA4/A4.
+NOT yet checked on real 3DS hardware, and Azahar is an emulator (little-endian 16-bit
+values are written low byte first):
+  RGBA8   4 bytes: A, B, G, R
   RGB8    3 bytes: B, G, R
   RGBA4   16-bit:  R<<12 | G<<8 | B<<4 | A
   RGB565  16-bit:  R<<11 | G<<5 | B
