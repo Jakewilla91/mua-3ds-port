@@ -27,14 +27,20 @@ pixels. The first cell, RGBA8, is the already-confirmed control; compare the res
   LA4     like LA8 (coarser).
   L4      like L8 (coarser).
   A4      like A8 (coarser).
-  Pair strips (the thin rows at the bottom of each half): in the formats that keep color,
-  alternating white and dark pixels starting with WHITE at the left edge. A4 shows the
-  alternation as full and faint alpha.
+  Pair strips (the thin rows at the bottom of each half):
+    * formats that keep color (RGBA8, RGB8, RGBA4, RGB565, LA8, L8, LA4, L4): alternating
+      white and dark pixels, starting with WHITE at the left edge;
+    * alpha-only formats (A8, A4): RGB is 0, so the strip is alternating SOLID BLACK
+      (alpha 255, even x, first pixel) and DARK GRAY (alpha 64, odd x). Starting dark is
+      correct. A8 has no 4-bit packing, so it is the control for A4: A4's strip must look
+      the same as A8's (same phase) or its nibble order is wrong.
 
 Mistakes and how they look:
   red and blue swapped              RGB8 / RGB565 / RGBA4 byte or bit order
   top half faded or bottom opaque   alpha and color mixed up (LA8 / LA4 / RGBA4)
-  strips start dark, not white      nibble order wrong in L4 / A4 (or LA4 halves swapped)
+  strips start dark, not white      nibble order wrong in L4 / LA4 (color formats only; for
+                                    A4 compare with A8 instead, see above)
+  A4 strip phase differs from A8    nibble order wrong in A4
   noise                             tile or size problem
 
 Usage:
