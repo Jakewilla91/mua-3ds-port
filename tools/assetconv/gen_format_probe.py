@@ -21,9 +21,9 @@ pixels. The first cell, RGBA8, is the already-confirmed control; compare the res
   LA8     gray stripes (red dark gray, green light gray, blue very dark, white white) with the
           RGBA8 fade in the bottom half.
   L8      gray stripes, no fade.
-  A8      alpha only: colors are lost. If the hardware gives RGB = 0 for alpha-only formats the
-          swatch is black: solid top half, black fading in at the bottom. (If it gives RGB = 1
-          it will be white. Either way is a hardware fact to note, not a bug.)
+  A8      alpha only: colors are lost. Seen on Azahar: RGB = 0, so the swatch is black: solid
+          top half, and in the bottom half the gray panel shows through at the top, fading to
+          black at the bottom. (Not yet seen on real hardware.)
   LA4     like LA8 (coarser).
   L4      like L8 (coarser).
   A4      like A8 (coarser).
