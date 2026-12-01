@@ -14,6 +14,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import etc1  # noqa: E402
+import pica_tile  # noqa: E402
 
 
 def swap_u32_array(data: bytes) -> bytes:
@@ -42,6 +43,47 @@ def convert_decoded_texture(rgba: bytes, w: int, h: int, alpha: str = "auto", qu
     the layout assumptions that still need checking on hardware.
     """
     return etc1.encode_for_3ds(rgba, w, h, alpha=alpha, quality=quality)
+
+
+# Default policy: which 3DS format a decoded Wii texture becomes. A starting point to tune
+# once real textures are visible, not a fact about the game.
+#   * Wii intensity formats (I4/I8) decode with alpha = intensity (that is what GX does);
+#     here they become plain luminance textures. A texture the game uses as an ALPHA mask
+#     needs an override to A4/A8.
+#   * Formats that can carry alpha pick the smallest format that keeps it.
+#   * CMPR and RGBA8 go to ETC1/ETC1A4 for memory (the 3DS has far less than the Wii);
+#     pass prefer_exact=True to keep RGBA8 uncompressed.
+WII_FORMATS = ("I4", "I8", "IA4", "IA8", "RGB565", "RGB5A3", "RGBA8", "C4", "C8", "C14X2", "CMPR")
+
+
+def choose_3ds_format(wii_fmt: str, rgba: bytes, prefer_exact: bool = False) -> str:
+    """Pick a 3DS format name (a pica_tile.FORMATS key, or 'ETC1' / 'ETC1A4')."""
+    if wii_fmt not in WII_FORMATS:
+        raise ValueError("unknown Wii format %r (known: %s)" % (wii_fmt, ", ".join(WII_FORMATS)))
+    opaque = all(a == 255 for a in rgba[3::4])
+    if wii_fmt == "I4":
+        return "L4"
+    if wii_fmt == "I8":
+        return "L8"
+    if wii_fmt == "IA4":
+        return "LA4"
+    if wii_fmt == "IA8":
+        return "LA8"
+    if wii_fmt == "RGB565":
+        return "RGB565"
+    if wii_fmt in ("RGB5A3", "C4", "C8", "C14X2"):
+        return "RGB565" if opaque else "RGBA4"
+    if wii_fmt == "RGBA8" and prefer_exact:
+        return "RGBA8"
+    return "ETC1A4" if etc1.has_alpha(rgba) else "ETC1"
+
+
+def convert_for_3ds(rgba: bytes, w: int, h: int, wii_fmt: str, quality: int = 1, prefer_exact: bool = False):
+    """Decoded RGBA8 of a Wii texture -> (3DS data, 3DS format name, width, height)."""
+    fmt = choose_3ds_format(wii_fmt, rgba, prefer_exact)
+    if fmt in ("ETC1", "ETC1A4"):
+        return etc1.encode_for_3ds(rgba, w, h, alpha=("yes" if fmt == "ETC1A4" else "no"), quality=quality)
+    return pica_tile.convert_uncompressed(rgba, w, h, fmt)
 
 
 def convert_model(data: bytes) -> bytes:
