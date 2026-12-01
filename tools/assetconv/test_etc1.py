@@ -150,15 +150,16 @@ class PicaLayout(unittest.TestCase):
         self.assertEqual(w[3], 0x09)
         self.assertEqual(E.parse_alpha_word(w), a)
 
-    def test_flip_and_tile_order_ASSUMED_LAYOUT(self):
-        # 16x16: top half white, bottom half black. Flipped, the first two tiles
-        # (blocks 0..7) come from the bottom of the picture (black), the rest white.
+    def test_row_order_and_tile_order_ASSUMED_LAYOUT(self):
+        # 16x16: top half white, bottom half black. Rows are stored top first (no flip;
+        # the flip was disproved on Azahar with an RGBA8 texture, not yet with ETC1), so
+        # the first two tiles (blocks 0..7) come from the top of the picture (white).
         img = bytes((255, 255, 255, 255)) * (16 * 8) + bytes((0, 0, 0, 255)) * (16 * 8)
         data = E.encode_pica(img, 16, 16)
         self.assertEqual(len(data), 16 * 16 // 2)
         for blk in range(16):
             px = E.decode_block(E.from_pica_block(data[blk * 8:blk * 8 + 8]))
-            want = 0 if blk < 8 else 255
+            want = 255 if blk < 8 else 0
             self.assertTrue(all(abs(p[0] - want) <= 2 for p in px), blk)
 
     def test_block_order_inside_tile_ASSUMED_LAYOUT(self):
@@ -166,8 +167,8 @@ class PicaLayout(unittest.TestCase):
         cols = {(0, 0): (255, 0, 0), (1, 0): (0, 255, 0), (0, 1): (0, 0, 255), (1, 1): (255, 255, 255)}
         img = b"".join(bytes(cols[(x // 4, y // 4)] + (255,)) for y in range(8) for x in range(8))
         data = E.encode_pica(img, 8, 8)
-        # With the vertical flip, in-tile Z-order (0,0),(1,0),(0,1),(1,1) reads: BL, BR, TL, TR.
-        want = [cols[(0, 1)], cols[(1, 1)], cols[(0, 0)], cols[(1, 0)]]
+        # No vertical flip: in-tile Z-order (0,0),(1,0),(0,1),(1,1) reads TL, TR, BL, BR.
+        want = [cols[(0, 0)], cols[(1, 0)], cols[(0, 1)], cols[(1, 1)]]
         for blk in range(4):
             px = E.decode_block(E.from_pica_block(data[blk * 8:blk * 8 + 8]))
             for p in px:

@@ -6,7 +6,7 @@
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { printf("FAIL line %d: %s\n", __LINE__, #cond); failures++; } } while (0)
 
-/* Independent inverse: native index -> (x, y from bottom), by de-interleaving. */
+/* Independent inverse: native index -> (x, y within the tile), by de-interleaving. */
 static void unmorton(int m, int* x, int* y)
 {
     *x = (m & 1) | ((m >> 1) & 2) | ((m >> 2) & 4);
@@ -63,8 +63,7 @@ static void check_layout(int w, int h)
         int tile = idx / 64, mx, my;
         unmorton(idx % 64, &mx, &my);
         int x = (tile % tiles_x) * 8 + mx;
-        int row = (tile / tiles_x) * 8 + my;       /* from the bottom */
-        int y = h - 1 - row;                       /* top-down source row */
+        int y = (tile / tiles_x) * 8 + my;         /* rows are stored top first */
         const uint8_t* s = src + ((size_t)y * w + x) * 4;
         const uint8_t* d = dst + (size_t)idx * 4;
         if (d[0] == s[3] && d[1] == s[2] && d[2] == s[1] && d[3] == s[0]) covered++;
@@ -87,12 +86,11 @@ static void test_tile(void)
     PX(0, 0)[0] = 1;  PX(0, 0)[3] = 11;        /* top-left:     R=1, A=11 */
     PX(15, 7)[1] = 2; PX(15, 7)[3] = 22;       /* bottom-right: G=2, A=22 */
     CHECK(plat_tex_tile_rgba8(src, 16, 8, dst));
-    /* top-left pixel is on image row 0 = stored row 7 of tile 0, x = 0: morton(0,7) = 42 */
-    CHECK(plat_tex_morton8(0, 7) == 42);
-    CHECK(dst[42 * 4 + 3] == 1 && dst[42 * 4 + 0] == 11);
-    /* bottom-right is stored row 0 of tile 1, x = 7: morton(7,0) = 21 -> index 64 + 21 */
-    CHECK(plat_tex_morton8(7, 0) == 21);
-    CHECK(dst[(64 + 21) * 4 + 2] == 2 && dst[(64 + 21) * 4 + 0] == 22);
+    /* top-left pixel is image row 0 = row 0 of tile 0, x = 0: morton(0,0) = 0 */
+    CHECK(dst[0 * 4 + 3] == 1 && dst[0 * 4 + 0] == 11);
+    /* bottom-right is row 7 of tile 1, x = 7: morton(7,7) = 63 -> index 64 + 63 */
+    CHECK(plat_tex_morton8(7, 7) == 63);
+    CHECK(dst[(64 + 63) * 4 + 2] == 2 && dst[(64 + 63) * 4 + 0] == 22);
 
     /* failure leaves dst alone */
     memset(dst, 0x77, sizeof dst);

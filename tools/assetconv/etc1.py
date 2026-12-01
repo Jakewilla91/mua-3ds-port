@@ -17,8 +17,11 @@ WHAT IS FROM MEMORY OF PUBLIC 3DS DOCUMENTATION AND NOT VERIFIED ON HARDWARE
        standard big-endian block bytes reversed.            -> to_pica_block()
     2. Layout: 8x8-pixel tiles (2x2 blocks), tiles row-major, blocks inside a tile
        in Z-order (x bit is the low bit).                   -> _TILE_BLOCK_ORDER
-    3. Vertical flip: the PICA200 origin is bottom-left, so the image is flipped
-       vertically before encoding.                          -> PICA_FLIP_Y
+    3. Vertical flip: NOT applied (PICA_FLIP_Y = False). I first assumed the PICA200
+       stores images upside down. A test on Azahar with an uncompressed RGBA8 texture
+       showed the image vertically flipped with that assumption, so rows are stored top
+       first. That test was RGBA8, not ETC1: row order should not depend on the pixel
+       format, but confirm with `testpattern` on ETC1 as well.  -> PICA_FLIP_Y
     4. ETC1A4: each block is 16 bytes, the 64-bit alpha word first (4 bits per
        pixel, pixel index x*4+y, little-endian), then the ETC1 color block.
                                                             -> alpha_word()
@@ -48,7 +51,7 @@ SEL_MODS = tuple((a, b, -a, -b) for a, b in MODIFIERS)
 _CLAMP = [min(255, max(0, v)) for v in range(-256, 768)]   # index with v + 256
 
 # ---- unverified-on-hardware 3DS layout choices (see module docstring) ----
-PICA_FLIP_Y = True
+PICA_FLIP_Y = False
 _TILE_BLOCK_ORDER = ((0, 0), (1, 0), (0, 1), (1, 1))        # (bx, by) inside an 8x8 tile
 
 

@@ -7,11 +7,13 @@
  * ordinary top-down image into that layout, so game code and tools do not each have to
  * get it right.
  *
- * Layout for RGBA8 (all of this is from memory of the PICA200 and is checked only by
- * the on-screen test in game.c, not by any test here; the host tests prove the helper
- * does what this comment says, not that the comment is right):
- *   - the image is stored upside down: the first row of data is the BOTTOM row
- *   - 8x8 pixel tiles, tiles in row-major order (bottom tile row first)
+ * Layout for RGBA8. Checked on Azahar with the position-encoding image in game.c: the
+ * tile/Morton order and the A,B,G,R byte order came out right. The first guess, that the
+ * image is stored upside down, was WRONG (it appeared flipped), so rows are now stored top
+ * first. The host tests prove the helper does what this comment says; only the on-screen
+ * test says the comment is right, and only on one emulator.
+ *   - rows are stored top first: the first row of data is the TOP row of the image
+ *   - 8x8 pixel tiles, tiles in row-major order (top tile row first)
  *   - inside a tile, pixel (x, y) with x, y in 0..7 sits at the Morton (Z-order)
  *     index with x as the lowest bit:  x0 y0 x1 y1 x2 y2
  *   - each pixel is 4 bytes in memory order A, B, G, R
@@ -28,7 +30,9 @@ int plat_tex_morton8(int x, int y);
 size_t plat_tex_rgba8_bytes(int w, int h);
 
 /* Convert a linear top-down RGBA image (bytes R,G,B,A per pixel, row 0 = top) to the
- * native layout above. w and h must be multiples of 8 (and at most 1024).
+ * native layout above. UV convention that goes with it (seen on Azahar): with uv (0,0)
+ * at the bottom-left of a quad, the image appears upright. GX uses v = 0 at the TOP of an
+ * image, so game meshes will need v flipped (v' = 1 - v) when they are converted. w and h must be multiples of 8 (and at most 1024).
  * dst needs plat_tex_rgba8_bytes(w, h) bytes and must not overlap src.
  * Returns false (dst untouched) on bad sizes or NULL pointers. */
 bool plat_tex_tile_rgba8(const uint8_t* rgba, int w, int h, uint8_t* dst);
