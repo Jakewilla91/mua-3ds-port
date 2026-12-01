@@ -2,6 +2,7 @@
 #include "platform/platform.h"
 #include <string.h>
 #include "platform/texutil.h"
+#include "probe_textures.h"   /* generated: tools/assetconv/gen_probe.py */
 
 /* Placeholder. Decompiled/reconstructed game logic goes in this directory,
  * one subsystem per file (combat, ai, ui, save, ...), calling only plat_*.
@@ -10,8 +11,8 @@
  * smoke test: one textured, vertex-colored, alpha-blended triangle list. */
 
 static float g_time;
-static PlatMesh    g_mesh, g_mesh_far, g_mesh_back, g_mesh_quad;
-static PlatTexture g_tex_pos;
+static PlatMesh    g_mesh, g_mesh_far, g_mesh_back, g_mesh_quad, g_mesh_quad_etc1;
+static PlatTexture g_tex_pos, g_tex_etc1;
 static PlatTexture g_tex;
 static PlatRenderState g_state;
 static PlatCombinerStage g_stage;
@@ -64,39 +65,43 @@ bool game_init(void)
     PlatSampler smp = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_LINEAR, PLAT_FILTER_LINEAR, false };
     g_tex = plat_gfx_texture_create(pixels, 8, 8, PLAT_TEX_RGBA8, &smp);
 
-    /* Texture layout probe (bottom screen). A 64x64 image where each pixel's color encodes
-     * where it is: red = 4 * x, green = 4 * y (row 0 = top), blue = 0, plus a 2-pixel
-     * blue checker in the top-left 16x16 corner for fine detail. Tiled with
-     * plat_tex_tile_rgba8 and drawn on a quad with uv (0,0) at the quad's bottom-left.
-     * Expected on screen: top-left black with a blue checker, top-right red, bottom-left
-     * green, bottom-right yellow, smooth gradients between. Anything else is a layout bug:
-     *   scrambled blocks/noise  -> tile or Morton order wrong
-     *   image upside down       -> vertical flip wrong (or uv origin differs)
-     *   red/green/blue swapped  -> byte order wrong
-     *   mirrored left/right     -> uv or rotation problem */
+    /* Texture layout probe (bottom screen): the same 64x64 image twice. LEFT is plain RGBA8
+     * tiled at runtime by plat_tex_tile_rgba8; RIGHT is ETC1 encoded offline by
+     * tools/assetconv/etc1.py. Both come from tools/assetconv/gen_probe.py (see it for
+     * what is in the image). The two squares should look the same, the right one slightly
+     * blocky. Expected in each square:
+     *   corners:  top-left black with a fine blue checker, top-right red, bottom-left green,
+     *             bottom-right yellow, smooth gradients between
+     *   centre:   a 16x16 patch of small black and white triangles, a white triangle in the
+     *             upper-right half of every little 4x4 cell
+     * Right square wrong, left right: ETC1 byte order, block order or flip is off:
+     *   triangles point another way (lower-left white, etc.)  -> pixel order inside blocks
+     *   blocks in the wrong places / scrambled                -> block or tile order
+     *   upside down                                           -> vertical flip
+     *   noise or wrong colors                                 -> block byte order or modes */
     {
-        static uint8_t lin[64 * 64 * 4], tiled[64 * 64 * 4];
-        for (int y = 0; y < 64; y++)
-            for (int x = 0; x < 64; x++) {
-                uint8_t* px = lin + (y * 64 + x) * 4;
-                px[0] = (uint8_t)(x * 4);
-                px[1] = (uint8_t)(y * 4);
-                px[2] = 0;
-                px[3] = 255;
-                if (x < 16 && y < 16 && (((x / 2) + (y / 2)) & 1)) { px[0] = 0; px[1] = 0; px[2] = 255; }
-            }
-        if (plat_tex_tile_rgba8(lin, 64, 64, tiled)) {
-            PlatSampler nearest = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
-            g_tex_pos = plat_gfx_texture_create(tiled, 64, 64, PLAT_TEX_RGBA8, &nearest);
-        }
-        /* 160 x 160 px square on the 320 x 240 bottom screen: half-extents 0.5 x 0.667 */
-        static const Vertex quad[4] = {
-            { { -0.5f, -0.667f, -0.5f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },   /* bottom-left  */
-            { {  0.5f, -0.667f, -0.5f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },   /* bottom-right */
-            { {  0.5f,  0.667f, -0.5f }, { 1.0f, 1.0f }, { 255, 255, 255, 255 } },   /* top-right    */
-            { { -0.5f,  0.667f, -0.5f }, { 0.0f, 1.0f }, { 255, 255, 255, 255 } },   /* top-left     */
+        static uint8_t tiled[64 * 64 * 4];
+        PlatSampler nearest = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
+        if (plat_tex_tile_rgba8(probe_rgba_64, PROBE_SIZE, PROBE_SIZE, tiled))
+            g_tex_pos = plat_gfx_texture_create(tiled, PROBE_SIZE, PROBE_SIZE, PLAT_TEX_RGBA8, &nearest);
+        g_tex_etc1 = plat_gfx_texture_create(probe_etc1_64, PROBE_SIZE, PROBE_SIZE, PLAT_TEX_ETC1, &nearest);
+
+        /* Two 144 x 144 px squares on the 320 x 240 bottom screen: half-extents 0.45 x 0.6,
+         * centred at x = -0.5 and x = +0.5. */
+        static const Vertex qa[4] = {
+            { { -0.95f, -0.6f, -0.5f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },   /* bottom-left  */
+            { { -0.05f, -0.6f, -0.5f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },   /* bottom-right */
+            { { -0.05f,  0.6f, -0.5f }, { 1.0f, 1.0f }, { 255, 255, 255, 255 } },   /* top-right    */
+            { { -0.95f,  0.6f, -0.5f }, { 0.0f, 1.0f }, { 255, 255, 255, 255 } },   /* top-left     */
         };
-        g_mesh_quad = plat_gfx_mesh_create(quad, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);
+        static const Vertex qb[4] = {
+            { {  0.05f, -0.6f, -0.5f }, { 0.0f, 0.0f }, { 255, 255, 255, 255 } },
+            { {  0.95f, -0.6f, -0.5f }, { 1.0f, 0.0f }, { 255, 255, 255, 255 } },
+            { {  0.95f,  0.6f, -0.5f }, { 1.0f, 1.0f }, { 255, 255, 255, 255 } },
+            { {  0.05f,  0.6f, -0.5f }, { 0.0f, 1.0f }, { 255, 255, 255, 255 } },
+        };
+        g_mesh_quad      = plat_gfx_mesh_create(qa, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);
+        g_mesh_quad_etc1 = plat_gfx_mesh_create(qb, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);
     }
 
     plat_log("game_init: mesh handles %u %u %u, texture handle %u",
@@ -143,7 +148,8 @@ bool game_init(void)
     }
 
     if (g_mesh == PLAT_MESH_NONE || g_mesh_far == PLAT_MESH_NONE || g_mesh_back == PLAT_MESH_NONE ||
-        g_mesh_quad == PLAT_MESH_NONE || g_tex == PLAT_TEXTURE_NONE || g_tex_pos == PLAT_TEXTURE_NONE) {
+        g_mesh_quad == PLAT_MESH_NONE || g_mesh_quad_etc1 == PLAT_MESH_NONE ||
+        g_tex == PLAT_TEXTURE_NONE || g_tex_pos == PLAT_TEXTURE_NONE || g_tex_etc1 == PLAT_TEXTURE_NONE) {
         plat_log("game_init: mesh or texture creation failed");
         return false;
     }
@@ -182,8 +188,10 @@ void game_render(void)
     plat_gfx_begin_screen(SCREEN_BOTTOM);
     plat_gfx_clear(0x101018FFu);
     plat_gfx_set_render_state(&g_state);
-    plat_gfx_bind_texture(0, g_tex_pos, NULL);
+    plat_gfx_bind_texture(0, g_tex_pos, NULL);     /* left: uncompressed */
     plat_gfx_draw(g_mesh_quad);
+    plat_gfx_bind_texture(0, g_tex_etc1, NULL);    /* right: ETC1 */
+    plat_gfx_draw(g_mesh_quad_etc1);
 }
 
 void game_shutdown(void)
@@ -192,6 +200,8 @@ void game_shutdown(void)
     plat_gfx_mesh_destroy(g_mesh_far);
     plat_gfx_mesh_destroy(g_mesh_back);
     plat_gfx_mesh_destroy(g_mesh_quad);
+    plat_gfx_mesh_destroy(g_mesh_quad_etc1);
     plat_gfx_texture_destroy(g_tex_pos);
+    plat_gfx_texture_destroy(g_tex_etc1);
     plat_gfx_texture_destroy(g_tex);
 }
