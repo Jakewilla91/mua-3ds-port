@@ -9,6 +9,7 @@ add_library(mua_common STATIC
     src/platform/common/combiner.c
     src/platform/common/meshutil.c
     src/platform/common/audiocommon.c
+    src/platform/common/texutil.c
 )
 target_include_directories(mua_common PUBLIC include)
 target_compile_options(mua_common PRIVATE -Wall -Wextra)
@@ -46,3 +47,7 @@ add_executable(test_audio_host tests/test_audio_host.c src/platform/host/audio_h
 target_include_directories(test_audio_host PRIVATE src/platform/host)
 target_link_libraries(test_audio_host PRIVATE mua_common)
 add_test(NAME audio_host COMMAND test_audio_host)
+
+add_executable(test_texutil tests/test_texutil.c)
+target_link_libraries(test_texutil PRIVATE mua_common)
+add_test(NAME texutil COMMAND test_texutil)
