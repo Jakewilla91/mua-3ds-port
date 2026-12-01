@@ -3,6 +3,7 @@
 #include <string.h>
 #include "platform/texutil.h"
 #include "probe_textures.h"   /* generated: tools/assetconv/gen_probe.py */
+#include "format_probe.h"     /* generated: tools/assetconv/gen_format_probe.py */
 
 /* Placeholder. Decompiled/reconstructed game logic goes in this directory,
  * one subsystem per file (combat, ai, ui, save, ...), calling only plat_*.
@@ -16,10 +17,49 @@ static PlatTexture g_tex_pos, g_tex_etc1;
 static PlatTexture g_tex;
 static PlatRenderState g_state;
 static PlatCombinerStage g_stage;
+/* Bottom-screen page 1: the uncompressed-format grid (A toggles pages). See
+ * tools/assetconv/gen_format_probe.py for what each cell should look like. Row-major, 4 across:
+ *   RGBA8 (control)  RGB8   RGBA4  RGB565
+ *   LA8              L8     A8     LA4
+ *   L4               A4                                                                  */
+#define NUM_FMT_CELLS 10
+static const struct { const char* name; PlatTexFormat fmt; const uint8_t* data; size_t bytes; } k_fmt_cells[NUM_FMT_CELLS] = {
+    { "RGBA8",  PLAT_TEX_RGBA8,  format_probe_rgba8,  sizeof format_probe_rgba8  },
+    { "RGB8",   PLAT_TEX_RGB8,   format_probe_rgb8,   sizeof format_probe_rgb8   },
+    { "RGBA4",  PLAT_TEX_RGBA4,  format_probe_rgba4,  sizeof format_probe_rgba4  },
+    { "RGB565", PLAT_TEX_RGB565, format_probe_rgb565, sizeof format_probe_rgb565 },
+    { "LA8",    PLAT_TEX_LA8,    format_probe_la8,    sizeof format_probe_la8    },
+    { "L8",     PLAT_TEX_L8,     format_probe_l8,     sizeof format_probe_l8     },
+    { "A8",     PLAT_TEX_A8,     format_probe_a8,     sizeof format_probe_a8     },
+    { "LA4",    PLAT_TEX_LA4,    format_probe_la4,    sizeof format_probe_la4    },
+    { "L4",     PLAT_TEX_L4,     format_probe_l4,     sizeof format_probe_l4     },
+    { "A4",     PLAT_TEX_A4,     format_probe_a4,     sizeof format_probe_a4     },
+};
+static PlatTexture g_fmt_tex[NUM_FMT_CELLS];
+static PlatMesh    g_fmt_mesh[NUM_FMT_CELLS];
+static PlatMesh    g_fmt_bg;
+static int         g_page;      /* 0 = RGBA8 vs ETC1, 1 = format grid */
+
 static PlatSound g_beep;
 static float g_beep_timer;
 
 typedef struct { float pos[3]; float uv[2]; uint8_t color[4]; } Vertex;
+
+/* A quad covering a screen-pixel rectangle (x, y from the top-left, bottom screen is
+ * 320 x 240), vertices bottom-left, bottom-right, top-right, top-left, uv in the GX
+ * convention (v = 0 at the top). */
+static void quad_px(Vertex out[4], float x, float y, float w, float h, float z, uint8_t gray)
+{
+    float x0 = x / 320.0f * 2.0f - 1.0f, x1 = (x + w) / 320.0f * 2.0f - 1.0f;
+    float yt = 1.0f - y / 240.0f * 2.0f, yb = 1.0f - (y + h) / 240.0f * 2.0f;
+    Vertex v[4] = {
+        { { x0, yb, z }, { 0.0f, 1.0f }, { gray, gray, gray, 255 } },
+        { { x1, yb, z }, { 1.0f, 1.0f }, { gray, gray, gray, 255 } },
+        { { x1, yt, z }, { 1.0f, 0.0f }, { gray, gray, gray, 255 } },
+        { { x0, yt, z }, { 0.0f, 0.0f }, { gray, gray, gray, 255 } },
+    };
+    memcpy(out, v, sizeof v);
+}
 
 bool game_init(void)
 {
@@ -106,6 +146,23 @@ bool game_init(void)
         g_mesh_quad_etc1 = plat_gfx_mesh_create(qb, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);
     }
 
+    /* Format grid: 4 x 3 cells of 64 px (32 px textures at 2x, nearest), 12 px apart, on a
+     * mid-gray panel so alpha shows. A failed format is logged and its cell stays empty. */
+    {
+        PlatSampler nearest = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
+        Vertex q[4];
+        quad_px(q, 6.0f, 4.0f, 308.0f, 232.0f, -0.4f, 128);       /* farther than the cells */
+        g_fmt_bg = plat_gfx_mesh_create(q, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);
+        for (int i = 0; i < NUM_FMT_CELLS; i++) {
+            g_fmt_tex[i] = plat_gfx_texture_create(k_fmt_cells[i].data, FORMAT_PROBE_SIZE, FORMAT_PROBE_SIZE,
+                                                   k_fmt_cells[i].fmt, &nearest);
+            quad_px(q, 14.0f + (float)(i % 4) * 76.0f, 12.0f + (float)(i / 4) * 76.0f, 64.0f, 64.0f, -0.5f, 255);
+            g_fmt_mesh[i] = plat_gfx_mesh_create(q, 4, &layout, NULL, 0, PLAT_PRIM_QUADS);
+            plat_log("format probe: %-6s texture %u mesh %u (%u bytes)", k_fmt_cells[i].name,
+                     (unsigned)g_fmt_tex[i], (unsigned)g_fmt_mesh[i], (unsigned)k_fmt_cells[i].bytes);
+        }
+    }
+
     plat_log("game_init: mesh handles %u %u %u, texture handle %u",
              (unsigned)g_mesh, (unsigned)g_mesh_far, (unsigned)g_mesh_back, (unsigned)g_tex);
 
@@ -164,6 +221,8 @@ void game_update(float dt)
     plat_input_poll(&in);
     g_time += dt;
 
+    if (in.down & BTN_A) g_page ^= 1;         /* bottom screen: page 0 <-> 1 */
+
     g_beep_timer -= dt;
     if (g_beep_timer <= 0.0f && g_beep != PLAT_SOUND_NONE) {
         PlatPlayParams pp;
@@ -190,10 +249,20 @@ void game_render(void)
     plat_gfx_begin_screen(SCREEN_BOTTOM);
     plat_gfx_clear(0x101018FFu);
     plat_gfx_set_render_state(&g_state);
-    plat_gfx_bind_texture(0, g_tex_pos, NULL);     /* left: uncompressed */
-    plat_gfx_draw(g_mesh_quad);
-    plat_gfx_bind_texture(0, g_tex_etc1, NULL);    /* right: ETC1 */
-    plat_gfx_draw(g_mesh_quad_etc1);
+    if (g_page == 0) {
+        plat_gfx_bind_texture(0, g_tex_pos, NULL);     /* left: uncompressed */
+        plat_gfx_draw(g_mesh_quad);
+        plat_gfx_bind_texture(0, g_tex_etc1, NULL);    /* right: ETC1 */
+        plat_gfx_draw(g_mesh_quad_etc1);
+    } else {
+        plat_gfx_bind_texture(0, g_tex, NULL);         /* gray panel (white texture * gray vertex color) */
+        plat_gfx_draw(g_fmt_bg);
+        for (int i = 0; i < NUM_FMT_CELLS; i++) {
+            if (g_fmt_tex[i] == PLAT_TEXTURE_NONE || g_fmt_mesh[i] == PLAT_MESH_NONE) continue;
+            plat_gfx_bind_texture(0, g_fmt_tex[i], NULL);
+            plat_gfx_draw(g_fmt_mesh[i]);
+        }
+    }
 }
 
 void game_shutdown(void)
@@ -206,4 +275,9 @@ void game_shutdown(void)
     plat_gfx_texture_destroy(g_tex_pos);
     plat_gfx_texture_destroy(g_tex_etc1);
     plat_gfx_texture_destroy(g_tex);
+    plat_gfx_mesh_destroy(g_fmt_bg);
+    for (int i = 0; i < NUM_FMT_CELLS; i++) {
+        plat_gfx_mesh_destroy(g_fmt_mesh[i]);
+        plat_gfx_texture_destroy(g_fmt_tex[i]);
+    }
 }
