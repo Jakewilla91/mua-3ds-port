@@ -4,6 +4,7 @@
 #include "platform/platform.h"
 #include "shader_n3ds.h"
 #include "gfx_n3ds.h"
+#include "audio_n3ds.h"
 #include <3ds.h>
 #include <citro3d.h>
 #include <stdarg.h>
@@ -67,6 +68,7 @@ bool plat_init(void)
     {
         Result r = ndspInit();
         plat_log("plat_init: ndspInit -> %08lX (%s)", (unsigned long)r, R_SUCCEEDED(r) ? "audio on" : "audio off");
+        n3ds_audio_set_available(R_SUCCEEDED(r));
         if (R_SUCCEEDED(r)) ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     }
     APT_CheckNew3DS(&g_is_new3ds);

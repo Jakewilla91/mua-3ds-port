@@ -21,6 +21,8 @@
 
 #include "platform/audio.h"
 #include "platform/audiocommon.h"
+#include "platform/platform.h"     /* plat_log */
+#include "audio_n3ds.h"
 #include <3ds.h>
 #include <string.h>
 
@@ -52,6 +54,22 @@ static struct {
     float         master;
     float         bus[PLAT_BUS_COUNT];
 } g;
+
+static bool g_available;        /* ndspInit succeeded */
+static bool g_warned_unavailable;
+static int  g_play_logs;        /* log the first few play results */
+
+void n3ds_audio_set_available(bool available) { g_available = available; }
+
+static bool audio_usable(const char* what)
+{
+    if (g_available) return true;
+    if (!g_warned_unavailable) {
+        g_warned_unavailable = true;
+        plat_log("audio: %s ignored, NDSP was not initialised (is dspfirm.cdc present?)", what);
+    }
+    return false;
+}
 
 static void ensure(void)
 {
@@ -240,13 +258,14 @@ static void queue_segment(int slot, const Snd* snd, int bi, int first, int count
 PlatVoice plat_audio_play(PlatSound s, const PlatPlayParams* params)
 {
     ensure();
+    if (!audio_usable("play")) return PLAT_VOICE_NONE;
     if (s == PLAT_SOUND_NONE || s > N3DS_MAX_SOUNDS || !g.sounds[s - 1].used) return PLAT_VOICE_NONE;
     PlatPlayParams p;
     if (params) p = *params; else plat_audio_default_play_params(&p);
     sanitize(&p);
     PlatVoice h;
     int slot = acquire_voice(&p, &h);
-    if (slot < 0) return PLAT_VOICE_NONE;
+    if (slot < 0) { if (g_play_logs < 3) { g_play_logs++; plat_log("audio: play of sound %u failed: no free voice", (unsigned)s); } return PLAT_VOICE_NONE; }
 
     const Snd* snd = &g.sounds[s - 1];
     g.voices[slot].sound = (int)s - 1;
@@ -260,6 +279,11 @@ PlatVoice plat_audio_play(PlatSound s, const PlatPlayParams* params)
     } else {                                                          /* intro once, then the loop body */
         queue_segment(slot, snd, 0, 0, ls, false, &snd->desc.adpcm_start);
         queue_segment(slot, snd, 1, ls, le + 1 - ls, true, &snd->desc.adpcm_loop);
+    }
+    if (g_play_logs < 3) {
+        g_play_logs++;
+        plat_log("audio: play sound %u -> voice %08lX slot %d rate %d samples %d",
+                 (unsigned)s, (unsigned long)h, slot, snd->desc.sample_rate, snd->desc.num_samples);
     }
     return h;
 }
@@ -297,6 +321,7 @@ PlatVoice plat_audio_stream_start(const PlatSoundDesc* desc, PlatStreamRead read
                                   const PlatPlayParams* params)
 {
     ensure();
+    if (!audio_usable("stream start")) return PLAT_VOICE_NONE;
     if (!desc || !read) return PLAT_VOICE_NONE;
     PlatSoundDesc fmt = *desc;
     fmt.num_samples = 1;
@@ -393,6 +418,7 @@ void plat_audio_set_bus_volume(PlatAudioBus bus, float volume)
 void plat_audio_update(void)
 {
     ensure();
+    if (!g_available) return;
     for (int slot = 0; slot < N3DS_VOICES; slot++) {
         if (!g.pool.active[slot]) continue;
         Voice* v = &g.voices[slot];

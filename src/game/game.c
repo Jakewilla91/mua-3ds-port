@@ -189,13 +189,14 @@ bool game_init(void)
             float ph = (float)i * 440.0f / 32000.0f;
             ph -= (float)(int)ph;
             float tri = ph < 0.5f ? ph * 4.0f - 1.0f : 3.0f - ph * 4.0f;
-            beep[i] = (int16_t)(tri * 6000.0f);
+            beep[i] = (int16_t)(tri * 12000.0f);
         }
         PlatSoundDesc d = { 0 };
         d.format = PLAT_SND_PCM16_MONO;
         d.sample_rate = 32000;
         d.num_samples = n;
         g_beep = plat_audio_sound_create(beep, sizeof beep, &d);
+        plat_log("game_init: beep sound handle %u (0 = creation failed)", (unsigned)g_beep);
         g_beep_timer = 0.0f;
     }
 
@@ -227,7 +228,7 @@ void game_update(float dt)
     if (g_beep_timer <= 0.0f && g_beep != PLAT_SOUND_NONE) {
         PlatPlayParams pp;
         plat_audio_default_play_params(&pp);
-        pp.volume = 0.5f;
+        pp.volume = 0.6f;
         plat_audio_play(g_beep, &pp);
         g_beep_timer = 1.0f;
     }
