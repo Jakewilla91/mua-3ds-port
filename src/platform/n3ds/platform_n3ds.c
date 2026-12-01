@@ -25,6 +25,18 @@ void plat_log(const char* fmt, ...)
     if (n < 0) return;
     if (n >= (int)sizeof buf) n = (int)sizeof buf - 1;
     svcOutputDebugString(buf, n);
+
+    /* Also to sdmc:/mua3ds.log. Emulators hide debug-level messages by default, so the
+     * debug log alone is easy to miss. The first message of a run truncates the file;
+     * later ones append. Harmless if the SD card is not available. */
+    static bool started;
+    FILE* f = fopen("sdmc:/mua3ds.log", started ? "a" : "w");
+    if (f) {
+        started = true;
+        fwrite(buf, 1, (size_t)n, f);
+        fputc('\n', f);
+        fclose(f);
+    }
 }
 
 /* Without this, a failed start just exits and the emulator silently returns to its
