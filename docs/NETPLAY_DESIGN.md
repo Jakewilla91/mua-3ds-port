@@ -1,6 +1,6 @@
 # Netplay design: how the host's game state reaches the clients
 
-Status: DESIGN ONLY. Nothing here is implemented except the pad-input transport (`docs/NETPAD.md`).
+Status: design, with milestone 1 (session layer) implemented and tested on the PC against a simulated network. Everything else here is not implemented; the pad-input transport is described in `docs/NETPAD.md`.
 All numbers are estimates; 3DS wifi throughput and latency have not been measured.
 Much depends on how the original game's simulation is built, which is unknown until the decompilation
 starts (no game files yet). Those dependencies are marked **[needs game]**.
@@ -186,7 +186,7 @@ applied once; reliable events arrive exactly once and in order under loss and re
 within budget for N entities; no packet bytes beyond the declared length are read (fuzzed decode).
 
 ## 10. Milestones
-1. Session layer (handshake, acks, reliable events) + simulated link and tests. No game knowledge needed.
+1. **DONE (host-tested; never run on a 3DS):** session layer (handshake, acks, reliable events) + simulated link and tests. See "Milestone 1 as built" below.
 2. Direct connect over the existing netio (LAN and port-forwarded internet), still no encryption: for
    measurement only, never as a release.
 3. Encryption layer and tests (tamper, replay, truncation). Required before anything is exposed publicly.
@@ -209,3 +209,31 @@ Stretch: 3-4 players, PC client.
 - PC client (stretch): it needs a real renderer and audio backend for the host build, which is headless today.
   Float differences between PC and 3DS do not matter for replication (option C), only for a lockstep design.
 - Does the original game run its sim at 30 or 60 Hz, and is its update order fixed? **[needs game]**
+
+## 12. Milestone 1 as built
+Code: `include/net/session.h`, `src/net/session.c`; simulated network `tests/simlink.c`; tests `tests/test_net_session.c`.
+It matches section 4 with these details:
+- Transport-agnostic: the caller feeds in received datagrams and supplies a send callback, so it works over
+  `plat_netio` or the simulated link. Not yet connected to `plat_netio` or to the game.
+- 20-byte header: magic, version, type, session id, datagram sequence, ack, 32-bit ack bitfield, cumulative
+  reliable ack, and an **ack delay** (how long the sender sat on the ack). Round-trip time subtracts it, so an
+  idle peer that only acknowledges on its keep-alive timer does not inflate the measurement.
+- Handshake: HELLO, CHALLENGE (cookie), CONNECT, ACCEPT (session id, slot), or REJECT (full / wrong build).
+  The host remembers up to 8 half-open handshakes and sends nothing to an address that guesses a cookie.
+- Reliable channel: window of 32 messages of up to 256 bytes, ordered, exactly once. Every resend bundles all
+  unacknowledged messages oldest-first, so the receiver always gets a usable prefix. Resend timer follows the
+  measured round-trip time.
+- Unreliable channel: delivered at most once; datagrams older than 32 behind the newest are dropped.
+- Timeouts, keep-alives, explicit disconnect (sent three times), client restart at the same address.
+- Wire format is big-endian, hand-written shifts (no byte-swap builtins, so it is endian-independent).
+
+Tested against loss up to 50%, 30% duplication, 5-80 ms jitter (reordering), blackholes, sequence
+wrap-around (datagram and message numbers), replayed and wrong-address and wrong-session datagrams,
+100,000+ garbage and mutated datagrams in every state, all under ASan and UBSan. Breaking the duplicate check,
+the ordering check, the resend logic, or the session check each makes the tests fail.
+
+**Known gaps, on purpose:**
+- NOT SECURE: cookie and session id are plaintext. Milestone 3 replaces them. Do not expose to the internet.
+- The `rand32` callback is supplied by the caller; the real source for the 3DS is not chosen yet.
+- No connection resume after a timeout, no fragmentation, no congestion control, no NAT handling.
+- Timings were only tested in simulated time. Real 3DS wifi behavior is unmeasured.

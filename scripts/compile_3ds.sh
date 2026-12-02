@@ -27,7 +27,7 @@ FLAGS="-std=gnu11 -Wall -Wextra -O2 -mword-relocations -ffunction-sections $ARCH
   -Iinclude -I$OUT -Isrc/platform/n3ds -I$DEVKITPRO/libctru/include -I$DEVKITPRO/portlibs/3ds/include"
 
 fail=0
-for f in src/main.c src/game/*.c src/platform/common/*.c src/platform/n3ds/*.c; do
+for f in src/main.c src/game/*.c src/net/*.c src/platform/common/*.c src/platform/n3ds/*.c; do
   o="$OUT/$(echo "$f" | tr '/' '_').o"
   if $CC $FLAGS -c "$f" -o "$o"; then echo "ok    $f"; else echo "FAIL  $f"; fail=1; fi
 done

@@ -11,6 +11,7 @@ add_library(mua_common STATIC
     src/platform/common/audiocommon.c
     src/platform/common/texutil.c
     src/platform/common/netpad.c
+    src/net/session.c
 )
 target_include_directories(mua_common PUBLIC include)
 target_compile_options(mua_common PRIVATE -Wall -Wextra)
@@ -59,6 +60,10 @@ add_test(NAME audio_smoke COMMAND test_audio_smoke)
 add_executable(test_netpad tests/test_netpad.c src/platform/host/netio_host.c)
 target_link_libraries(test_netpad PRIVATE mua_common)
 add_test(NAME netpad COMMAND test_netpad)
+
+add_executable(test_net_session tests/test_net_session.c tests/simlink.c)
+target_link_libraries(test_net_session PRIVATE mua_common)
+add_test(NAME net_session COMMAND test_net_session)
 
 add_executable(test_texutil tests/test_texutil.c)
 target_link_libraries(test_texutil PRIVATE mua_common)

@@ -15,7 +15,7 @@ DEVKITARM ?= $(DEVKITPRO)/devkitARM
 
 TARGET   := mua3ds
 BUILD    := build-3ds
-SRC_DIRS := src src/game src/platform/n3ds src/platform/common
+SRC_DIRS := src src/game src/net src/platform/n3ds src/platform/common
 SHADERS  := shaders
 ROMFS    := assets_out
 
