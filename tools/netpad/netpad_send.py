@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Send fake controller data to a MUA 3DS host, for testing players 2..4 without a second 3DS.
 
-Wire format: see include/platform/netpad.h. Networking on the 3DS side is enabled by a config file
+Wire format (big-endian): see include/platform/netpad.h. Networking on the 3DS side is enabled by a config file
 (on the SD card: mua_save_netpad.bin; on the host build: ./save_netpad.bin) containing, for example:
 
     role=host
@@ -37,7 +37,7 @@ def pack(player, seq, held=0, lx=0.0, ly=0.0, rx=0.0, ry=0.0, touch=None):
     tx, ty = touch if touch else (0, 0)
     if touch and not (0 <= tx <= 319 and 0 <= ty <= 239):
         raise ValueError("touch must be within 0..319, 0..239")
-    return struct.pack("<4sBBHIbbbbBBHHH", b"MUAP", 1, player, seq & 0xFFFF, held & 0xFFF,
+    return struct.pack(">4sBBHIbbbbBBHHH", b"MUAP", 2, player, seq & 0xFFFF, held & 0xFFF,
                        stick(lx), stick(ly), stick(rx), stick(ry), 1 if touch else 0, 0, tx, ty, 0)
 
 
@@ -52,11 +52,11 @@ def parse_buttons(text):
 
 def selftest():
     # same vector as tests/test_netpad.c
-    vec = bytes([77, 85, 65, 80, 1, 2, 0x34, 0x12, 0x05, 0x08, 0, 0, 127, 0x81, 64, 0, 1, 0, 0x3F, 0x01, 0xEF, 0, 0, 0])
+    vec = bytes([77, 85, 65, 80, 2, 2, 0x12, 0x34, 0, 0, 0x08, 0x05, 127, 0x81, 64, 0, 1, 0, 0x01, 0x3F, 0, 0xEF, 0, 0])
     got = pack(2, 0x1234, BUTTONS["A"] | BUTTONS["X"] | BUTTONS["RIGHT"], 1.0, -1.0, 64 / 127, 0.0, (319, 239))
     assert len(got) == PACKET_SIZE
     assert got == vec, (got.hex(), vec.hex())
-    assert pack(1, 70000)[6:8] == struct.pack("<H", 70000 & 0xFFFF)
+    assert pack(1, 70000)[6:8] == struct.pack(">H", 70000 & 0xFFFF)
     for bad in (0, 4):
         try:
             pack(bad, 0)

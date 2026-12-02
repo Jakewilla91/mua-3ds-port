@@ -55,8 +55,8 @@ static void test_codec(void)
 {
     /* The same vector is checked by tools/test_netpad_send.py. */
     static const uint8_t vec[24] = {
-        'M','U','A','P', 1, 2, 0x34, 0x12,  0x05, 0x08, 0x00, 0x00,
-        127, 0x81, 64, 0,   1, 0, 0x3F, 0x01,  0xEF, 0x00, 0, 0 };
+        'M','U','A','P', 2, 2, 0x12, 0x34,  0x00, 0x00, 0x08, 0x05,
+        127, 0x81, 64, 0,   1, 0, 0x01, 0x3F,  0x00, 0xEF, 0, 0 };
     PlatNetpadPacket p;
     CHECK(plat_netpad_decode(vec, sizeof vec, &p));
     CHECK(p.player == 2 && p.seq == 0x1234);
@@ -76,17 +76,17 @@ static void test_codec(void)
     CHECK(!plat_netpad_decode(b, 25, &p));
     CHECK(!plat_netpad_decode(b, 0, &p));
     for (int i = 0; i < 4; i++) { memcpy(b, vec, 24); b[i] ^= 0x20; CHECK(!plat_netpad_decode(b, 24, &p)); }
-    memcpy(b, vec, 24); b[4] = 2;     CHECK(!plat_netpad_decode(b, 24, &p));
+    memcpy(b, vec, 24); b[4] = 1;     CHECK(!plat_netpad_decode(b, 24, &p));
     memcpy(b, vec, 24); b[5] = 0;     CHECK(!plat_netpad_decode(b, 24, &p));
     memcpy(b, vec, 24); b[5] = 4;     CHECK(!plat_netpad_decode(b, 24, &p));
-    memcpy(b, vec, 24); b[9] = 0x10;  CHECK(!plat_netpad_decode(b, 24, &p));      /* undefined button bit */
-    memcpy(b, vec, 24); b[11] = 1;    CHECK(!plat_netpad_decode(b, 24, &p));
+    memcpy(b, vec, 24); b[10] = 0x10; CHECK(!plat_netpad_decode(b, 24, &p));      /* undefined button bit */
+    memcpy(b, vec, 24); b[8] = 1;     CHECK(!plat_netpad_decode(b, 24, &p));
     memcpy(b, vec, 24); b[13] = 0x80; CHECK(!plat_netpad_decode(b, 24, &p));      /* stick -128 */
     memcpy(b, vec, 24); b[16] = 2;    CHECK(!plat_netpad_decode(b, 24, &p));
     memcpy(b, vec, 24); b[17] = 1;    CHECK(!plat_netpad_decode(b, 24, &p));
-    memcpy(b, vec, 24); b[22] = 1;    CHECK(!plat_netpad_decode(b, 24, &p));
-    memcpy(b, vec, 24); b[18] = 0x40; CHECK(!plat_netpad_decode(b, 24, &p));      /* x = 320 */
-    memcpy(b, vec, 24); b[20] = 0xF0; CHECK(!plat_netpad_decode(b, 24, &p));      /* y = 240 */
+    memcpy(b, vec, 24); b[23] = 1;    CHECK(!plat_netpad_decode(b, 24, &p));
+    memcpy(b, vec, 24); b[19] = 0x40; CHECK(!plat_netpad_decode(b, 24, &p));      /* x = 0x1... too big */
+    memcpy(b, vec, 24); b[21] = 0xF0; CHECK(!plat_netpad_decode(b, 24, &p));      /* y = 240 */
     memcpy(b, vec, 24); b[16] = 0;    CHECK(!plat_netpad_decode(b, 24, &p));      /* coords without touch flag */
 
     /* encoder sanitizes: NaN -> 0, clamps, touch clamp, undefined buttons masked */

@@ -15,7 +15,7 @@
  * and stays bound until that player times out, so a second sender cannot take over a live slot (UDP
  * source addresses can be spoofed, so this stops accidents, not attackers).
  *
- * Wire format (24 bytes, little-endian), see tools/netpad_send.py:
+ * Wire format (24 bytes, big-endian / network byte order), see tools/netpad_send.py:
  *   0  "MUAP"   4  version (1)   5  player index (1..3)   6  sequence u16
  *   8  held buttons u32 (PlatButton bits, only the 12 defined ones)
  *   12 lstick x, y, rstick x, y as int8 (-127..127 = -1..1)
@@ -28,7 +28,7 @@
 
 #define PLAT_MAX_PLAYERS      4
 #define PLAT_NETPAD_PACKET    24
-#define PLAT_NETPAD_VERSION   1
+#define PLAT_NETPAD_VERSION   2       /* 2: multi-byte fields are big-endian (1 was little-endian) */
 #define PLAT_NETPAD_TIMEOUT_MS 1000   /* no packet for this long => disconnected, input neutral */
 #define PLAT_NETPAD_DEFAULT_PORT 4950
 

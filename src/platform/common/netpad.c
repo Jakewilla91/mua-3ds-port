@@ -7,10 +7,23 @@
 #define MAX_RECV_PER_UPDATE 32
 
 /* ------------------------------------------------------------------ packet */
-static void put16(uint8_t* p, uint16_t v) { p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
-static void put32(uint8_t* p, uint32_t v) { for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (8 * i)); }
-static uint16_t get16(const uint8_t* p) { return (uint16_t)(p[0] | (p[1] << 8)); }
-static uint32_t get32(const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+/* The wire format is big-endian ("network byte order"). On a little-endian machine (the 3DS ARM11 and
+ * x86 PCs) the multi-byte fields are swapped with __builtin_bswap16/32; on a big-endian machine they are
+ * already in order. */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#  define WIRE16(v) __builtin_bswap16((uint16_t)(v))
+#  define WIRE32(v) __builtin_bswap32((uint32_t)(v))
+#elif defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#  define WIRE16(v) ((uint16_t)(v))
+#  define WIRE32(v) ((uint32_t)(v))
+#else
+#  error "unknown byte order"
+#endif
+
+static void put16(uint8_t* p, uint16_t v) { uint16_t w = WIRE16(v); memcpy(p, &w, 2); }
+static void put32(uint8_t* p, uint32_t v) { uint32_t w = WIRE32(v); memcpy(p, &w, 4); }
+static uint16_t get16(const uint8_t* p) { uint16_t w; memcpy(&w, p, 2); return WIRE16(w); }
+static uint32_t get32(const uint8_t* p) { uint32_t w; memcpy(&w, p, 4); return WIRE32(w); }
 
 static int8_t stick_to_i8(float v)
 {

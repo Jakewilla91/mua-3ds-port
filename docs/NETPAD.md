@@ -25,6 +25,8 @@ While player 2 holds A the top screen's background turns red; player 3 green; pl
 (`sdmc:/mua3ds.log`) shows `netpad: player 2 connected` and later `timed out`.
 
 ## Behavior and limits
+- Multi-byte fields are big-endian (network byte order), swapped with `__builtin_bswap16/32` on little-endian
+  machines (version 2 of the packet; version 1 was little-endian and is rejected).
 - Packet format and validation rules: `include/platform/netpad.h`. Malformed packets are dropped and counted.
 - A player with no packet for 1 s is disconnected and reads as neutral (no stuck buttons).
 - A slot is bound to the first address that claims it; another sender is ignored until the first times out.
