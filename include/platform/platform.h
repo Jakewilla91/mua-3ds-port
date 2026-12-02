@@ -20,6 +20,8 @@ void     plat_fatal(const char* msg) __attribute__((noreturn));
 bool     plat_frame_begin(void);   /* false => quit requested */
 void     plat_frame_end(void);
 uint64_t plat_time_ms(void);
+void     plat_sleep_ms(uint32_t ms);      /* block the calling thread (used while waiting on the network) */
+bool     plat_quit_requested(void);       /* true once the system wants the program to exit; safe to poll anywhere */
 
 /* ---- Filesystem (read-only game data + writable save area) ---- */
 typedef struct PlatFile PlatFile;
@@ -55,6 +57,10 @@ void plat_input_poll(PlatInput* out);
  * See platform/gfx.h. Each GX feature the game uses maps to an entry there,
  * backed by a 3DS implementation (citro3d / PICA200 combiners). */
 #include "platform/gfx.h"
+
+/* ---- Frame sync / lockstep barrier ----
+ * See platform/vi.h: VIWaitForRetrace(). */
+#include "platform/vi.h"
 
 /* ---- Audio ----
  * See platform/audio.h: sounds, voices, buses, streaming. */

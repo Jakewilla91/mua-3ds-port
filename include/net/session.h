@@ -119,6 +119,7 @@ typedef struct {
     NetAddr      host_addr;
     uint32_t     nonce, cookie;
     bool         have_cookie;
+    int8_t       client_slot;           /* slot the host assigned (from ACCEPT), -1 before that */
     uint64_t     connect_start_ms, last_handshake_ms;
     NetPeer      peers[NET_MAX_PEERS];
     NetPending   pending[NET_PENDING_MAX];
@@ -146,6 +147,10 @@ bool net_send_unreliable(NetEndpoint* ep, int peer, uint8_t channel, const void*
 void net_disconnect(NetEndpoint* ep, int peer);
 
 bool net_peer_info(const NetEndpoint* ep, int peer, NetPeerInfo* out);
+
+/* Client: the slot the host assigned to this machine (0 = first client = player 2), or -1 if not connected.
+ * The lockstep local player number is this + 1. */
+int  net_client_slot(const NetEndpoint* ep);
 
 /* Sequence helper, exposed for tests: true if a is newer than b with 16-bit wrap-around. */
 bool net_seq_newer(uint16_t a, uint16_t b);

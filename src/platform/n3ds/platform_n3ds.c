@@ -115,6 +115,8 @@ bool plat_frame_begin(void)
 void plat_frame_end(void) { C3D_FrameEnd(0); }
 
 uint64_t plat_time_ms(void) { return osGetTime(); }
+void plat_sleep_ms(uint32_t ms) { svcSleepThread((s64)ms * 1000000LL); }
+bool plat_quit_requested(void) { return !aptMainLoop(); }
 
 /* ---- Filesystem: converted assets live in romfs:/ ---- */
 struct PlatFile { FILE* fp; };

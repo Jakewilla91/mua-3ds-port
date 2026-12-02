@@ -80,7 +80,8 @@ void plat_netpad_update(const PlatInput* local, uint64_t now_ms);
  * a disconnected slot reads as neutral input. */
 bool plat_netpad_get(int player, PlatInput* out);
 
-/* The hook the game uses: player 0 = plat_input_poll (call it once per frame; the 3DS clears "down"
+/* The hook the game uses. While a lockstep session is installed (net/lockstep.h) it returns the agreed, delayed
+ * inputs of all players, player 0 included. Otherwise: player 0 = plat_input_poll (call it once per frame; the 3DS clears "down"
  * on every scan), players 1..3 = plat_netpad_get. Anything else reads as neutral. Returns whether the
  * player is connected (always true for player 0). */
 bool plat_input_poll_player(int player, PlatInput* out);

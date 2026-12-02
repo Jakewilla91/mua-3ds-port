@@ -54,6 +54,7 @@ bool net_init(NetEndpoint* ep, const NetConfig* cfg, const NetCallbacks* cb, voi
     ep->cb = *cb;
     ep->user = user;
     ep->client_state = NET_STATE_IDLE;
+    ep->client_slot = -1;
     return true;
 }
 
@@ -145,6 +146,7 @@ bool net_connect(NetEndpoint* ep, NetAddr host, uint64_t now_ms)
     ep->have_cookie = false;
     ep->connect_start_ms = now_ms;
     ep->last_handshake_ms = now_ms;
+    ep->client_slot = -1;
     ep->client_state = NET_STATE_CONNECTING;
     send_hello(ep);
     return true;
@@ -413,7 +415,8 @@ static void client_on_handshake(NetEndpoint* ep, const Hdr* h, const NetAddr* fr
     } else if (h->type == T_ACCEPT && plen == 9) {
         if (rd32(pl) != ep->nonce || !ep->have_cookie) return;
         uint32_t session = rd32(pl + 4);
-        if (session == 0) return;
+        if (session == 0 || pl[8] >= NET_MAX_PEERS) return;
+        ep->client_slot = (int8_t)pl[8];
         peer_reset(&ep->peers[0], from, session, now);
         ep->peers[0].nonce = ep->nonce;
         ep->peers[0].cookie = ep->cookie;
@@ -549,4 +552,10 @@ bool net_peer_info(const NetEndpoint* ep, int peer, NetPeerInfo* out)
     out->reliable_resent = p->n_resent;
     out->reliable_queued = p->rel_count;
     return true;
+}
+
+int net_client_slot(const NetEndpoint* ep)
+{
+    if (ep->cfg.role != NET_ROLE_CLIENT || ep->client_state != NET_STATE_CONNECTED) return -1;
+    return ep->client_slot;
 }

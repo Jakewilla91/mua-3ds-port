@@ -48,6 +48,13 @@ uint64_t plat_time_ms(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000);
 }
 
+void plat_sleep_ms(uint32_t ms)
+{
+    struct timespec ts = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
+    nanosleep(&ts, NULL);
+}
+bool plat_quit_requested(void) { return false; }     /* the headless host stops after HOST_MAX_FRAMES instead */
+
 /* ---- Filesystem ---- */
 struct PlatFile { FILE* fp; };
 

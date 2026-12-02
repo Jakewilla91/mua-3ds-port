@@ -1,0 +1,433 @@
+/* Lockstep over the session layer and the simulated network: 2-4 players running a toy deterministic game. */
+#include "net/lockstep.h"
+#include "net/session.h"
+#include "simlink.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL line %d: %s\n", __LINE__, #cond); failures++; } } while (0)
+
+#define MAXN 4
+#define MAXF 1000
+#define APP_ID 0xFEEDu
+
+typedef struct H H;
+typedef struct {
+    H*          h;
+    int         id;                       /* 0 = host */
+    int         player;                   /* host 0; a client's is its slot + 1 (arrival order, not node order) */
+    NetEndpoint ep;
+    SimPort     port;
+    Lockstep    ls;
+    bool        ls_up;
+    uint32_t    rng;
+    int         connected_calls, disc_calls;
+    uint32_t    state, frames_run;
+    uint64_t    next_frame_ms, pause_until_ms;
+    uint32_t    tamper_at;                /* flip the state when this many frames have run (0 = never) */
+    uint32_t    state_after[MAXF];
+    uint32_t    hist_held[MAXF][MAXN], hist_down[MAXF][MAXN];
+    int         desync_calls; uint32_t desync_frame; int desync_player;
+} Node;
+
+struct H {
+    SimLink link;
+    Node    n[MAXN];
+    int     count;
+    int     delay;
+    uint32_t hash_interval;
+};
+
+static const NetAddr HOST_ADDR = { 0x0A000001u, 4950 };
+static NetAddr addr_of(int i) { NetAddr a = { 0x0A000001u + (uint32_t)i, (uint16_t)(i == 0 ? 4950 : 5000 + i) }; return a; }
+
+static uint32_t node_rand(void* u) { Node* n = (Node*)u; n->rng ^= n->rng << 13; n->rng ^= n->rng >> 17; n->rng ^= n->rng << 5; return n->rng; }
+
+/* the scripted pad: what player p holds when sampled at the end of frame k */
+static LsInput pad(int p, uint32_t k)
+{
+    LsInput in;
+    memset(&in, 0, sizeof in);
+    uint32_t v = (k + 1u) * 2654435761u + (uint32_t)(p + 1) * 40503u;
+    in.held = (v >> 9) & 0x0FFFu;
+    in.lx = (int8_t)((int)((v >> 3) % 255u) - 127);
+    in.ly = (int8_t)((int)((v >> 11) % 255u) - 127);
+    if ((v >> 5) % 7u == 0) { in.touch = 1; in.tx = (uint16_t)((v >> 4) % 320u); in.ty = (uint16_t)((v >> 14) % 240u); }
+    return in;
+}
+
+static void on_connected(void* u, int peer) { (void)peer; ((Node*)u)->connected_calls++; }
+static void on_disconnected(void* u, int peer, NetReason r)
+{
+    Node* n = (Node*)u; (void)r;
+    n->disc_calls++;
+    if (n->ls_up) lockstep_on_peer_disconnected(&n->ls, peer);
+}
+static void on_unreliable(void* u, int peer, uint8_t ch, const uint8_t* d, size_t len)
+{
+    Node* n = (Node*)u;
+    if (n->ls_up) lockstep_on_message(&n->ls, peer, ch, d, len);
+}
+static bool ls_send(void* u, int peer, uint8_t ch, const uint8_t* d, size_t len)
+{
+    Node* n = (Node*)u;
+    return net_send_unreliable(&n->ep, peer, ch, d, len);
+}
+static void on_desync(void* u, uint32_t frame, int player)
+{
+    Node* n = (Node*)u;
+    n->desync_calls++; n->desync_frame = frame; n->desync_player = player;
+}
+
+static void h_init(H* h, int count, uint64_t seed, int delay, uint32_t hash_interval)
+{
+    memset(h, 0, sizeof *h);
+    sim_init(&h->link, seed);
+    h->link.now = 1000;
+    h->count = count; h->delay = delay; h->hash_interval = hash_interval;
+    for (int i = 0; i < count; i++) {
+        Node* n = &h->n[i];
+        n->h = h; n->id = i; n->rng = 0x9E3779B9u * (uint32_t)(i + 1);
+        n->port.link = &h->link; n->port.self = addr_of(i);
+        NetConfig cfg = { i == 0 ? NET_ROLE_HOST : NET_ROLE_CLIENT, count - 1, APP_ID, 3000, 5000, 250, sim_send, &n->port, node_rand, n };
+        NetCallbacks cb = { on_connected, on_disconnected, NULL, on_unreliable };
+        CHECK(net_init(&n->ep, &cfg, &cb, n));
+        sim_attach(&h->link, addr_of(i), &n->ep);
+    }
+}
+static void h_free(H* h) { sim_free(&h->link); }
+
+static void h_tick(H* h, int ms)
+{
+    h->link.now += (uint64_t)ms;
+    sim_pump(&h->link);
+    for (int i = 0; i < h->count; i++) {
+        Node* n = &h->n[i];
+        if (n->ls_up) lockstep_update(&n->ls, h->link.now);
+        net_update(&n->ep, h->link.now);
+    }
+}
+
+static bool h_connect_all(H* h)
+{
+    for (int i = 1; i < h->count; i++) CHECK(net_connect(&h->n[i].ep, HOST_ADDR, h->link.now));
+    for (int t = 0; t < 8000; t += 2) {
+        h_tick(h, 2);
+        bool all = h->n[0].connected_calls == h->count - 1;
+        for (int i = 1; i < h->count; i++) all = all && h->n[i].connected_calls == 1;
+        if (all) break;
+    }
+    for (int i = 1; i < h->count; i++) if (h->n[i].connected_calls != 1) return false;
+    return h->n[0].connected_calls == h->count - 1;
+}
+
+static void h_start_lockstep(H* h)
+{
+    for (int i = 0; i < h->count; i++) {
+        Node* n = &h->n[i];
+        LsConfig c = { i == 0, h->count, 0, h->delay, h->hash_interval, 500, 0, ls_send, n, on_desync, n };
+        c.local_player = i == 0 ? 0 : net_client_slot(&n->ep) + 1;
+        n->player = c.local_player;
+        CHECK(c.local_player >= 0 && c.local_player < h->count);
+        CHECK(lockstep_init(&n->ls, &c));
+        n->ls_up = true;
+        n->next_frame_ms = h->link.now;
+    }
+    for (int a = 0; a < h->count; a++) for (int b = a + 1; b < h->count; b++) CHECK(h->n[a].player != h->n[b].player);
+}
+
+static uint32_t mix(uint32_t x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+
+/* run one frame of the toy game on a node if it may */
+static void h_frames(H* h, uint32_t target)
+{
+    for (int i = 0; i < h->count; i++) {
+        Node* n = &h->n[i];
+        if (n->frames_run >= target || n->frames_run >= MAXF) continue;
+        if (h->link.now < n->next_frame_ms || h->link.now < n->pause_until_ms) continue;
+        if (lockstep_status(&n->ls) == LS_FAILED || !lockstep_ready(&n->ls)) continue;
+        uint32_t f = n->frames_run;
+        uint32_t st = n->state * 1664525u + 1013904223u;
+        for (int p = 0; p < h->count; p++) {
+            PlatInput in;
+            CHECK(lockstep_player_input(&n->ls, p, &in));
+            n->hist_held[f][p] = in.held;
+            n->hist_down[f][p] = in.down;
+            st += in.held * (uint32_t)(p + 3) + in.down * 7u + (uint32_t)in.touch_x + (uint32_t)(in.touch_down ? 1000 : 0);
+            st += (uint32_t)(int)(in.lstick_x * 127.0f + (in.lstick_x < 0 ? -0.5f : 0.5f)) * 3u;
+        }
+        n->state = st;
+        if (n->tamper_at && n->frames_run == n->tamper_at) n->state ^= 1u;
+        n->state_after[f] = n->state;
+        n->frames_run++;
+        LsInput live = pad(n->player, f);
+        lockstep_end_frame(&n->ls, &live, true, mix(n->state));
+        n->next_frame_ms = h->link.now + 16;
+    }
+}
+
+static uint32_t min_frames(const H* h)
+{
+    uint32_t m = 0xFFFFFFFFu;
+    for (int i = 0; i < h->count; i++) if (h->n[i].frames_run < m) m = h->n[i].frames_run;
+    return m;
+}
+
+static void h_run_until(H* h, uint32_t target, int max_ms)
+{
+    for (int t = 0; t < max_ms && min_frames(h) < target; t += 2) {
+        h_frames(h, target);
+        h_tick(h, 2);
+    }
+}
+
+static void check_identical(const H* h, uint32_t frames)
+{
+    uint32_t d = (uint32_t)h->delay;
+    for (uint32_t f = 0; f < frames; f++) {
+        for (int i = 1; i < h->count; i++) {
+            if (h->n[i].state_after[f] != h->n[0].state_after[f]) { CHECK(false); return; }
+            for (int p = 0; p < h->count; p++)
+                if (h->n[i].hist_held[f][p] != h->n[0].hist_held[f][p] || h->n[i].hist_down[f][p] != h->n[0].hist_down[f][p]) { CHECK(false); return; }
+        }
+        /* and the agreed inputs are the scripted pads, delayed: pad sampled at the end of frame k is used at frame k + 1 + D */
+        for (int p = 0; p < h->count; p++) {
+            uint32_t want = f <= d ? 0 : pad(p, f - 1 - d).held;
+            if (h->n[0].hist_held[f][p] != want) { CHECK(false); return; }
+            uint32_t prev = f == 0 ? 0 : h->n[0].hist_held[f - 1][p];
+            if (h->n[0].hist_down[f][p] != (want & ~prev)) { CHECK(false); return; }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ tests */
+static void test_config(void)
+{
+    Lockstep ls;
+    LsConfig ok = { true, 2, 0, 3, 30, 500, 0, ls_send, NULL, NULL, NULL };
+    CHECK(lockstep_init(&ls, &ok));
+    LsConfig c = ok; c.send = NULL;                        CHECK(!lockstep_init(&ls, &c));
+    c = ok; c.num_players = 1;                             CHECK(!lockstep_init(&ls, &c));
+    c = ok; c.num_players = 5;                             CHECK(!lockstep_init(&ls, &c));
+    c = ok; c.input_delay = -1;                            CHECK(!lockstep_init(&ls, &c));
+    c = ok; c.input_delay = LS_MAX_DELAY + 1;              CHECK(!lockstep_init(&ls, &c));
+    c = ok; c.local_player = 1;                            CHECK(!lockstep_init(&ls, &c));      /* host is player 0 */
+    c = ok; c.is_host = false; c.local_player = 0;         CHECK(!lockstep_init(&ls, &c));
+    c = ok; c.is_host = false; c.local_player = 2;         CHECK(!lockstep_init(&ls, &c));      /* only 2 players */
+    c = ok; c.is_host = false; c.local_player = 1;         CHECK(lockstep_init(&ls, &c));
+}
+
+static void run_clean(int players, int loss, int dup, int dmin, int dmax, int delay, uint64_t seed)
+{
+    static H h;
+    h_init(&h, players, seed, delay, 30);
+    h.link.loss_permille = loss; h.link.dup_permille = dup; h.link.delay_min_ms = dmin; h.link.delay_max_ms = dmax;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h_run_until(&h, 400, 120000);
+    CHECK(min_frames(&h) >= 400);
+    check_identical(&h, 400);
+    for (int i = 0; i < players; i++) {
+        CHECK(lockstep_status(&h.n[i].ls) != LS_FAILED);
+        CHECK(h.n[i].desync_calls == 0 && h.n[i].ls.stat_msgs_bad == 0);
+    }
+    CHECK(h.link.oversize == 0 && h.link.queue_overflow == 0);
+    h_free(&h);
+}
+
+static void test_two_players_clean(void)  { run_clean(2, 0, 0, 5, 12, 3, 1); }
+static void test_two_players_lossy(void)  { run_clean(2, 200, 100, 5, 40, 4, 2); run_clean(2, 400, 200, 5, 80, 6, 3); }
+static void test_delay_zero_and_big(void) { run_clean(2, 50, 0, 3, 10, 0, 4); run_clean(2, 100, 50, 10, 40, LS_MAX_DELAY, 5); }
+static void test_three_players(void)      { run_clean(3, 150, 100, 5, 40, 4, 6); }
+static void test_four_players(void)       { run_clean(4, 100, 100, 5, 40, 5, 7); run_clean(4, 300, 100, 5, 60, 6, 8); }
+
+static void test_quiet_when_idle(void)
+{
+    /* with no frames advancing, nothing should keep flowing at full rate */
+    static H h;
+    h_init(&h, 2, 9, 3, 30);
+    h.link.delay_min_ms = 5; h.link.delay_max_ms = 5;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h_run_until(&h, 60, 20000);
+    unsigned before = h.link.sent;
+    for (int t = 0; t < 5000; t += 2) h_tick(&h, 2);                      /* nobody runs a frame */
+    unsigned idle = h.link.sent - before;
+    CHECK(idle < 300);                                                    /* keepalives and rare resends only */
+    h_free(&h);
+}
+
+static void test_stall_and_recover(void)
+{
+    static H h;
+    h_init(&h, 2, 11, 3, 30);
+    h.link.delay_min_ms = 5; h.link.delay_max_ms = 20;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h_run_until(&h, 100, 30000);
+    h.link.blackhole = true;
+    bool saw_stall_host = false, saw_stall_client = false;
+    for (int t = 0; t < 1400; t += 2) {
+        h_frames(&h, 400);
+        h_tick(&h, 2);
+        saw_stall_host |= lockstep_status(&h.n[0].ls) == LS_STALLED;
+        saw_stall_client |= lockstep_status(&h.n[1].ls) == LS_STALLED;
+    }
+    CHECK(saw_stall_host && saw_stall_client);
+    CHECK(h.n[0].frames_run < 120 && h.n[1].frames_run < 120);             /* nobody ran ahead without input */
+    CHECK(lockstep_status(&h.n[0].ls) != LS_FAILED);
+    h.link.blackhole = false;
+    h_run_until(&h, 400, 60000);
+    CHECK(min_frames(&h) >= 400);
+    check_identical(&h, 400);
+    CHECK(lockstep_status(&h.n[0].ls) == LS_RUNNING && lockstep_status(&h.n[1].ls) == LS_RUNNING);
+    h_free(&h);
+}
+
+static void test_disconnect_fails_without_hanging(void)
+{
+    static H h;
+    h_init(&h, 2, 12, 3, 30);
+    h.link.delay_min_ms = 5; h.link.delay_max_ms = 20;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h_run_until(&h, 100, 30000);
+    h.link.blackhole = true;
+    for (int t = 0; t < 4000; t += 2) { h_frames(&h, 1000); h_tick(&h, 2); }
+    for (int i = 0; i < 2; i++) {
+        CHECK(lockstep_status(&h.n[i].ls) == LS_FAILED);
+        uint32_t f; int p;
+        CHECK(lockstep_failure(&h.n[i].ls, &f, &p) == LS_FAIL_DISCONNECTED);
+        CHECK(lockstep_ready(&h.n[i].ls));                                /* the barrier no longer blocks */
+        PlatInput in;
+        CHECK(lockstep_player_input(&h.n[i].ls, 1 - h.n[i].player, &in) && in.held == 0 && in.down == 0);
+        LsInput live = pad(h.n[i].player, 0);
+        CHECK(!lockstep_end_frame(&h.n[i].ls, &live, false, 0));
+    }
+    h_free(&h);
+
+    /* a clean disconnect by one side ends the other's session too */
+    static H g;
+    h_init(&g, 3, 13, 3, 30);
+    g.link.delay_min_ms = 5; g.link.delay_max_ms = 20;
+    CHECK(h_connect_all(&g));
+    h_start_lockstep(&g);
+    h_run_until(&g, 60, 30000);
+    net_disconnect(&g.n[2].ep, 0);
+    for (int t = 0; t < 500; t += 2) { h_frames(&g, 1000); h_tick(&g, 2); }
+    CHECK(lockstep_status(&g.n[0].ls) == LS_FAILED && lockstep_status(&g.n[2].ls) == LS_FAILED);
+    h_free(&g);
+}
+
+static void test_desync_detected(void)
+{
+    static H h;
+    h_init(&h, 2, 14, 3, 30);
+    h.link.delay_min_ms = 5; h.link.delay_max_ms = 20;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h.n[1].tamper_at = 100;                                               /* the client's state diverges after its frame 100 */
+    h_run_until(&h, 400, 60000);
+    for (int i = 0; i < 2; i++) {
+        CHECK(lockstep_status(&h.n[i].ls) == LS_FAILED);
+        uint32_t f; int p;
+        CHECK(lockstep_failure(&h.n[i].ls, &f, &p) == LS_FAIL_DESYNC);
+        CHECK(f == 120);                                                  /* the first hashed frame after the tamper (every 30) */
+        CHECK(h.n[i].desync_calls == 1 && h.n[i].desync_frame == 120);
+    }
+    CHECK(h.n[0].desync_player == h.n[1].player && h.n[1].desync_player == 0);
+    h_free(&h);
+
+    /* identical runs with hashing on never report a desync (covered by run_clean); hash_interval 0 disables the check */
+    static H g;
+    h_init(&g, 2, 15, 3, 0);
+    g.link.delay_min_ms = 5; g.link.delay_max_ms = 20;
+    CHECK(h_connect_all(&g));
+    h_start_lockstep(&g);
+    g.n[1].tamper_at = 100;
+    h_run_until(&g, 300, 60000);
+    CHECK(lockstep_status(&g.n[0].ls) != LS_FAILED && lockstep_status(&g.n[1].ls) != LS_FAILED);
+    h_free(&g);
+}
+
+static void test_slow_client(void)
+{
+    static H h;
+    h_init(&h, 3, 16, 3, 30);
+    h.link.loss_permille = 50; h.link.delay_min_ms = 5; h.link.delay_max_ms = 25;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h_run_until(&h, 80, 30000);
+    h.n[2].pause_until_ms = h.link.now + 900;                             /* a hitch on one console */
+    h_run_until(&h, 400, 120000);
+    CHECK(min_frames(&h) >= 400);
+    check_identical(&h, 400);
+    CHECK(lockstep_status(&h.n[0].ls) != LS_FAILED);
+    h_free(&h);
+}
+
+static void test_window_backpressure(void)
+{
+    /* a host that cannot hear its client: the client's unacknowledged inputs fill the window and the failure is
+     * reported as an overflow, not as undefined behavior */
+    static H h;
+    h_init(&h, 2, 17, 2, 0);
+    h.link.delay_min_ms = 5; h.link.delay_max_ms = 5;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    Lockstep* c = &h.n[1].ls;
+    LsInput live = pad(1, 0);
+    bool failed = false;
+    for (int i = 0; i < 200 && !failed; i++) failed = !lockstep_end_frame(c, &live, false, 0);   /* no network pumping */
+    CHECK(failed && lockstep_status(c) == LS_FAILED && lockstep_failure(c, NULL, NULL) == LS_FAIL_OVERFLOW);
+    h_free(&h);
+}
+
+static void test_garbage_messages(void)
+{
+    Lockstep host, client;
+    LsConfig hc = { true, 3, 0, 3, 30, 500, 0, ls_send, NULL, NULL, NULL };
+    LsConfig cc = { false, 3, 1, 3, 30, 500, 0, ls_send, NULL, NULL, NULL };
+    static Node dummy;
+    hc.send_user = &dummy; cc.send_user = &dummy;
+    CHECK(lockstep_init(&host, &hc) && lockstep_init(&client, &cc));
+    uint32_t hb = host.bundles, cb = client.bundles, s = 12345;
+    uint8_t buf[420];
+    for (int r = 0; r < 200000; r++) {
+        s ^= s << 13; s ^= s >> 17; s ^= s << 5;
+        size_t n = s % 420;
+        for (size_t i = 0; i < n; i++) { s ^= s << 13; s ^= s >> 17; s ^= s << 5; buf[i] = (uint8_t)s; }
+        uint8_t ch = (s & 1) ? LS_CH_INPUT : LS_CH_BUNDLE;
+        if ((s & 6) == 0 && n >= 18) { buf[4] = (uint8_t)(s % 40); buf[9] &= 1; }
+        lockstep_on_message(&host, (int)(s % 4) - 1, ch, buf, n);
+        lockstep_on_message(&client, (int)((s >> 3) % 3) - 1, ch, buf, n);
+        if (host.status == LS_FAILED || client.status == LS_FAILED) break;
+    }
+    /* random bytes essentially never form a fully valid message, so nothing may have advanced */
+    CHECK(host.bundles == hb && client.bundles == cb);
+    CHECK(host.status == LS_RUNNING && client.status == LS_RUNNING);
+    CHECK(host.stat_msgs_bad > 0);
+}
+
+/* hooks for the VIWaitForRetrace test live in test_vi.c */
+
+int main(void)
+{
+    test_config();
+    test_two_players_clean();
+    test_two_players_lossy();
+    test_delay_zero_and_big();
+    test_three_players();
+    test_four_players();
+    test_quiet_when_idle();
+    test_stall_and_recover();
+    test_disconnect_fails_without_hanging();
+    test_desync_detected();
+    test_slow_client();
+    test_window_backpressure();
+    test_garbage_messages();
+    printf(failures ? "lockstep: %d FAILED\n" : "lockstep: all passed\n", failures);
+    return failures != 0;
+}

@@ -1,5 +1,6 @@
 #include "platform/netpad.h"
 #include "platform/netio.h"
+#include "net/lockstep.h"
 #include <math.h>
 #include <string.h>
 
@@ -285,6 +286,8 @@ bool plat_netpad_get(int player, PlatInput* out)
 
 bool plat_input_poll_player(int player, PlatInput* out)
 {
+    bool in_game = false;
+    if (lockstep_installed_input(player, out, &in_game)) return in_game;   /* lockstep: agreed inputs for everyone */
     if (player == 0) { plat_input_poll(out); return true; }
     return plat_netpad_get(player, out);
 }

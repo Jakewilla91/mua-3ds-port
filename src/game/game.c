@@ -206,6 +206,7 @@ bool game_init(void)
 
 void game_update(float dt)
 {
+    VIWaitForRetrace();                         /* lockstep barrier; a no-op unless a lockstep session is installed */
     PlatInput in;
     plat_input_poll_player(0, &in);             /* once per frame: the 3DS clears "down" on every scan */
     plat_netpad_update(&in, plat_time_ms());    /* host: receive; client: send this pad */

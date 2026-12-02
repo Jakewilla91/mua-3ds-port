@@ -237,3 +237,53 @@ the ordering check, the resend logic, or the session check each makes the tests 
 - The `rand32` callback is supplied by the caller; the real source for the 3DS is not chosen yet.
 - No connection resume after a timeout, no fragmentation, no congestion control, no NAT handling.
 - Timings were only tested in simulated time. Real 3DS wifi behavior is unmeasured.
+
+## 13. Lockstep barrier at VIWaitForRetrace()
+Status: built and host-tested over the simulated network; not connected to real sockets, not run on a 3DS.
+This is option A from section 2, added as an OPTIONAL mode next to the host-authoritative design. The decision gate
+in section 2 still applies: lockstep only works if the original game is deterministic, which is unknown until the
+decompilation reaches the main loop.
+
+**Hook.** `VIWaitForRetrace()` (`include/platform/vi.h`, `src/platform/common/vi.c`) keeps the Wii SDK's name so
+decompiled code links unchanged.
+- No session installed: returns immediately (frame pacing stays with `plat_frame_begin/end`).
+- Session installed: ends the current frame (publishes the live pad, records the game's state hash if a hash hook
+  exists), then blocks, pumping the network, until every player's input for the next frame is known. It never hangs:
+  it returns if the session fails or `plat_quit_requested()` is true.
+- While installed, `plat_input_poll_player(n)` returns the agreed, delayed inputs of ALL players, player 0
+  included, so every machine sees the same thing. The live pad is only read inside the hook.
+
+**Core** (`include/net/lockstep.h`, `src/net/lockstep.c`, transport-agnostic, over the session layer's unreliable
+channels):
+- The host sequences: clients send inputs to the host; when the host has everyone's input for frame f it broadcasts
+  the bundle for f. Works for 2-4 players with the same code.
+- Input delay D (0-16 frames): the pad sampled at the end of frame f applies at frame f + 1 + D. Frames 0..D run on
+  neutral input everywhere. Pick D so that D frames last longer than the round trip (D=3 is 50 ms at 60 fps).
+- Inputs and bundles are resent until acknowledged and a message only goes out when something changed or a resend
+  is due, so an idle session is quiet.
+- State hash check: the game gives a hash of its state after each frame; every `hash_interval` frames the machines
+  compare. The first mismatch fails the session with LS_FAIL_DESYNC and the frame number. This is also how to find out
+  whether the original game is deterministic.
+- Failure (peer gone, desync, window overflow) sets LS_FAILED; the barrier stops blocking and missing players read as
+  neutral. The game must check `lockstep_status()` and leave. Losing one player ends a 3-4 player session; dropping a
+  player at an agreed frame is not implemented.
+- Stalls (waiting longer than `stall_ms`) are reported as LS_STALLED and clear on their own when input arrives.
+
+**Assumptions to verify once the game is decompiled** (marked [needs game]):
+- It calls VIWaitForRetrace once per frame, after the frame's update and before reading pads for the next one.
+- The simulation is deterministic: fixed timestep, seeded RNG advanced identically, fixed update order, no use of
+  wall-clock time. If it is not, lockstep will desync and section 3-6 (host-authoritative replication) is the path.
+- Reading the pad happens only through the hooked pad functions (the live pad must not be read elsewhere).
+
+**Not built yet** (needed before this runs on real hardware):
+- the pump that feeds datagrams from `plat_netio` into `net_receive`, runs `net_update` and `lockstep_update` (this
+  is milestone 2) and the code that creates the session from config and installs it with `lockstep_install()`;
+- encryption (milestone 3); the session is still plaintext;
+- a reconnect or join-in-progress path (lockstep needs every machine to start from the same state).
+
+**Tested** (`tests/test_lockstep.c`, `tests/test_vi.c`, under ASan/UBSan): 2, 3 and 4 players on links with up to 40%
+loss, 20% duplication and 5-80 ms jitter, with input delay 0 to 16; identical state and identical agreed inputs on
+every machine; stall and recovery; disconnect without a hang; desync detected at the right frame on both sides;
+a console that freezes for 0.9 s; window overflow; 200,000 garbage messages; the hook blocking, not blocking,
+quitting, and failing. Breaking the barrier, the delay, the hash compare, the all-players check, or the hook each makes
+the tests fail.

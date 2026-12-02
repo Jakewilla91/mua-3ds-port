@@ -12,6 +12,8 @@ add_library(mua_common STATIC
     src/platform/common/texutil.c
     src/platform/common/netpad.c
     src/net/session.c
+    src/net/lockstep.c
+    src/platform/common/vi.c
 )
 target_include_directories(mua_common PUBLIC include)
 target_compile_options(mua_common PRIVATE -Wall -Wextra)
@@ -64,6 +66,14 @@ add_test(NAME netpad COMMAND test_netpad)
 add_executable(test_net_session tests/test_net_session.c tests/simlink.c)
 target_link_libraries(test_net_session PRIVATE mua_common)
 add_test(NAME net_session COMMAND test_net_session)
+
+add_executable(test_lockstep tests/test_lockstep.c tests/simlink.c)
+target_link_libraries(test_lockstep PRIVATE mua_common)
+add_test(NAME lockstep COMMAND test_lockstep)
+
+add_executable(test_vi tests/test_vi.c tests/simlink.c src/platform/host/netio_host.c)
+target_link_libraries(test_vi PRIVATE mua_common)
+add_test(NAME vi COMMAND test_vi)
 
 add_executable(test_texutil tests/test_texutil.c)
 target_link_libraries(test_texutil PRIVATE mua_common)
