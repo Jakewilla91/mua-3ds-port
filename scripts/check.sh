@@ -11,7 +11,7 @@ tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
 step() { printf '\n== %s ==\n' "$*"; }
 
 step "Python converter tests"
-for t in tools/assetconv/test_*.py; do
+for t in tools/assetconv/test_*.py tools/netpad/test_*.py; do
   printf '%s: ' "$t"; python3 -I "$t" 2>&1 | tail -1
 done
 

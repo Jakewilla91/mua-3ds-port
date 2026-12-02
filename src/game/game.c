@@ -3,6 +3,7 @@
 #include <string.h>
 #include "platform/texutil.h"
 #include "probe_textures.h"   /* generated: tools/assetconv/gen_probe.py */
+#include "platform/netpad.h"
 #include "audio_smoke.h"
 #include "format_probe.h"     /* generated: tools/assetconv/gen_format_probe.py */
 
@@ -13,6 +14,7 @@
  * smoke test: one textured, vertex-colored, alpha-blended triangle list. */
 
 static float g_time;
+static uint32_t g_remote_tint;   /* top-screen clear color tint: players 2..4 holding A (red, green, blue) */
 static PlatMesh    g_mesh, g_mesh_far, g_mesh_back, g_mesh_quad, g_mesh_quad_etc1;
 static PlatTexture g_tex_pos, g_tex_etc1;
 static PlatTexture g_tex;
@@ -179,6 +181,11 @@ bool game_init(void)
     g_stage.tex_unit = 0;
     g_stage.texcoord = 0;
 
+    {   /* Remote controllers (players 2..4) over UDP; off unless the netpad config file exists. */
+        PlatNetpadConfig nc;
+        if (plat_netpad_load_config(&nc)) plat_netpad_start(&nc);
+    }
+
     if (!audio_smoke_init()) plat_log("game_init: audio smoke test sounds failed to create (continuing)");
 
     int bad = -1;
@@ -200,8 +207,15 @@ bool game_init(void)
 void game_update(float dt)
 {
     PlatInput in;
-    plat_input_poll(&in);
+    plat_input_poll_player(0, &in);             /* once per frame: the 3DS clears "down" on every scan */
+    plat_netpad_update(&in, plat_time_ms());    /* host: receive; client: send this pad */
     g_time += dt;
+
+    g_remote_tint = 0;
+    for (int pl = 1; pl < PLAT_MAX_PLAYERS; pl++) {
+        PlatInput rin;
+        if (plat_input_poll_player(pl, &rin) && (rin.held & BTN_A)) g_remote_tint |= 0x60u << (32 - 8 * pl);
+    }
 
     if (in.down & BTN_A) g_page ^= 1;         /* bottom screen: page 0 <-> 1 */
 
@@ -211,7 +225,7 @@ void game_update(float dt)
 void game_render(void)
 {
     plat_gfx_begin_screen(SCREEN_TOP);
-    plat_gfx_clear(0x202030FFu);
+    plat_gfx_clear(0x202030FFu + g_remote_tint);
     static const float ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
     plat_gfx_set_modelview(ident);
     plat_gfx_set_projection(ident);

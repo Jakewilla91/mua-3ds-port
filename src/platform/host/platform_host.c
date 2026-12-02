@@ -6,6 +6,8 @@
 #define _POSIX_C_SOURCE 199309L   /* clock_gettime under -std=c11 */
 
 #include "platform/platform.h"
+#include "platform/netpad.h"
+#include "platform/netio.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +24,8 @@ void host_audio_report(void); /* audio_host.c */
 
 void plat_shutdown(void)
 {
+    plat_netpad_stop();
+    plat_netio_shutdown();
     host_gfx_report();
     host_audio_report();
     printf("[host] shutdown after %u frames\n", g_frame);

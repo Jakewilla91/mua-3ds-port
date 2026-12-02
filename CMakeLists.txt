@@ -10,6 +10,7 @@ add_library(mua_common STATIC
     src/platform/common/meshutil.c
     src/platform/common/audiocommon.c
     src/platform/common/texutil.c
+    src/platform/common/netpad.c
 )
 target_include_directories(mua_common PUBLIC include)
 target_compile_options(mua_common PRIVATE -Wall -Wextra)
@@ -26,6 +27,7 @@ add_executable(mua_host
     src/platform/host/platform_host.c
     src/platform/host/gfx_host.c
     src/platform/host/audio_host.c
+    src/platform/host/netio_host.c
 )
 target_include_directories(mua_host PRIVATE src/platform/host)
 target_link_libraries(mua_host PRIVATE mua_common)
@@ -53,6 +55,10 @@ add_executable(test_audio_smoke tests/test_audio_smoke.c src/game/audio_smoke.c 
 target_include_directories(test_audio_smoke PRIVATE src/platform/host src/game)
 target_link_libraries(test_audio_smoke PRIVATE mua_common)
 add_test(NAME audio_smoke COMMAND test_audio_smoke)
+
+add_executable(test_netpad tests/test_netpad.c src/platform/host/netio_host.c)
+target_link_libraries(test_netpad PRIVATE mua_common)
+add_test(NAME netpad COMMAND test_netpad)
 
 add_executable(test_texutil tests/test_texutil.c)
 target_link_libraries(test_texutil PRIVATE mua_common)

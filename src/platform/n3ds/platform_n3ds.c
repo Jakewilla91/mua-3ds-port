@@ -2,6 +2,8 @@
  * Each TODO is a work item; see docs/PLAN.md milestones 3-5. */
 
 #include "platform/platform.h"
+#include "platform/netio.h"
+#include "platform/netpad.h"
 #include "shader_n3ds.h"
 #include "gfx_n3ds.h"
 #include "audio_n3ds.h"
@@ -94,6 +96,8 @@ bool plat_init(void)
 
 void plat_shutdown(void)
 {
+    plat_netpad_stop();
+    plat_netio_shutdown();
     n3ds_shader_exit();
     ndspExit();
     romfsExit();
@@ -162,6 +166,19 @@ bool plat_save_read(const char* slot, void* dst, size_t cap, size_t* out_n)
 }
 
 /* ---- Input ---- */
+/* libctru key bits -> PlatButton bits. (The raw libctru bits are NOT the PlatButton values.) */
+static uint32_t map_keys(u32 k)
+{
+    static const struct { u32 key; uint32_t btn; } map[] = {
+        { KEY_A, BTN_A }, { KEY_B, BTN_B }, { KEY_X, BTN_X }, { KEY_Y, BTN_Y },
+        { KEY_L, BTN_L }, { KEY_R, BTN_R }, { KEY_START, BTN_START }, { KEY_SELECT, BTN_SELECT },
+        { KEY_DUP, BTN_DUP }, { KEY_DDOWN, BTN_DDOWN }, { KEY_DLEFT, BTN_DLEFT }, { KEY_DRIGHT, BTN_DRIGHT },
+    };
+    uint32_t out = 0;
+    for (unsigned i = 0; i < sizeof map / sizeof map[0]; i++) if (k & map[i].key) out |= map[i].btn;
+    return out;
+}
+
 void plat_input_poll(PlatInput* out)
 {
     memset(out, 0, sizeof *out);
@@ -169,15 +186,8 @@ void plat_input_poll(PlatInput* out)
     u32 d = hidKeysDown(), h = hidKeysHeld();
 
     /* TODO: finalize mapping once the Wii control scheme is decided (docs/PLAN.md). */
-    if (d & KEY_A) out->down |= BTN_A;
-    if (d & KEY_B) out->down |= BTN_B;
-    if (d & KEY_X) out->down |= BTN_X;
-    if (d & KEY_Y) out->down |= BTN_Y;
-    if (d & KEY_L) out->down |= BTN_L;
-    if (d & KEY_R) out->down |= BTN_R;
-    if (d & KEY_START)  out->down |= BTN_START;
-    if (d & KEY_SELECT) out->down |= BTN_SELECT;
-    out->held = h;   /* TODO: translate to PlatButton bits the same way */
+    out->down = map_keys(d);
+    out->held = map_keys(h);
 
     circlePosition cp; hidCircleRead(&cp);
     out->lstick_x = cp.dx / 156.0f;
