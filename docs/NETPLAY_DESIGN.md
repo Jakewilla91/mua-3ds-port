@@ -5,8 +5,17 @@ All numbers are estimates; 3DS wifi throughput and latency have not been measure
 Much depends on how the original game's simulation is built, which is unknown until the decompilation
 starts (no game files yet). Those dependencies are marked **[needs game]**.
 
+## 0. Decisions (from the project owner)
+- Targets: 3DS clients first; PC client is a stretch goal.
+- Internet play is wanted (not LAN only).
+- Each client keeps its own character progression (its own save).
+- Two players first; three and four players are stretch goals.
+These raise the bar on three things the first draft treated lightly: latency (section 6), security and
+connectivity (section 7), and who owns what data (section 8).
+
 ## 1. Constraints
-- Link: 3DS 802.11g wifi, shared LAN, UDP. Expect 5-30 ms latency with spikes, some loss, reordering.
+- Link: 3DS 802.11g wifi, UDP. LAN: expect 5-30 ms latency with spikes. Internet: expect 30-150 ms round trip,
+  jitter, 1-5% loss, reordering, and NATs on both ends.
 - Frame budget 16.7 ms (60 fps) or 33 ms (30 fps) on a 268 MHz (old) / 804 MHz (New) ARM11; networking
   work per frame must be small (a few hundred microseconds).
 - Memory is tight on an old 3DS, so no large per-client history buffers.
@@ -29,7 +38,8 @@ order. If it is fully deterministic and cheap to hash, reconsider A for bandwidt
 
 ## 3. Roles and flow
 - Host = player 1, runs the authoritative sim at a fixed tick (30 or 60 Hz, whichever the original uses
-  **[needs game]**). Up to 3 clients.
+  **[needs game]**). First target: 1 client (2 players). The protocol and slot tables are written for 3
+  clients so 3-4 players is a content/bandwidth question later, not a redesign.
 - Client sends input; renders the world from snapshots; predicts only its own character.
 - Level start: host sends {level id, RNG seed, player slots, protocol version}. Every machine loads the
   level from its own game files, then sends "ready"; the host starts the tick when all are ready (or after
@@ -84,25 +94,77 @@ the rest, with a per-entity "starvation" counter so far entities still update.
   numbers, health, and deaths come from the host. If the host disagrees, the predicted effect is only cosmetic.
 - **Camera, HUD, audio listener** are local.
 - **Time**: clients estimate the host tick from RTT/2 and keep a smoothed offset; no hard clock sync.
+- **Internet tuning**: at 100 ms+ round trip, prediction of the own character matters more than anything else.
+  The interpolation delay adapts to measured jitter (about 2 snapshot intervals plus a jitter margin, clamped to
+  100-250 ms). The snapshot rate drops under loss or low bandwidth (20 -> 10 Hz) before quality does.
+  Actions with a long wind-up (attacks, abilities) start immediately on the client (animation and sound); the
+  host confirms. If the host rejects one, the client cancels it.
 
-## 7. Connection, discovery, failure
-- Discovery: UDP broadcast beacon from the host on the LAN, shown in a list, so no IP typing. (The software
-  keyboard can still be used for a manual IP.)
-- Handshake with a random session token chosen by the host (hello, challenge, accept). This replaces the
-  "first sender wins" slot binding in netpad. It stops accidental cross-talk, not attackers: still no encryption,
-  trusted LAN only.
-- A client silent for 2 s is dropped (the host's character for that slot can switch to AI or despawn
-  **[needs game]**). A host silent for 3 s ends the session for clients and returns them to the menu.
-- Join in progress: new client gets a full snapshot plus the event log since level start (or waits for the next
-  checkpoint **[needs game]**).
-- Save data: the host owns campaign progress; clients do not write the campaign save. Whether clients keep
-  character progression (levels, unlocks) is an open product question.
-- A debug mode sends a hash of selected sim state every second so a prediction/replication error shows up in logs.
+## 7. Connection, internet play, security
+Internet play changes the earlier "trusted LAN, no encryption" stance. Staged so each step is usable on its own:
 
-## 8. Code layout and testing
+**Stage 1: direct connect.** The client enters the host's address and port (software keyboard). Works on a LAN
+and over the internet if the host forwards a UDP port. No server needed. LAN discovery by broadcast beacon.
+
+**Stage 2: rendezvous + NAT hole punching.** A small public server (UDP, one process) lets a host register a
+short room code (for example 6 characters); the client enters the code. The server tells each side the
+other's public address and both send packets to each other to open their NATs. Needs someone to run the server
+**[decision: who hosts it and pays for it]**. Fails for some NAT types (symmetric NAT on either side).
+
+**Stage 3: relay fallback.** When punching fails, both sides send through the server, which forwards the
+datagrams. It costs bandwidth on the server (two players at 100 kbit/s each is small; four players more)
+and adds latency. With encryption (below) the relay cannot read or change the traffic.
+
+**Encryption and authentication (needed before Stage 2 ships).** Anything reachable from the internet will be
+probed. Plan: an authenticated key exchange in the handshake (X25519) and authenticated encryption of every
+datagram (a ChaCha20-Poly1305 style AEAD) with a per-direction counter used as the nonce, which also rejects
+replays. A small permissively licensed library such as Monocypher fits the 3DS (license and size to be verified
+before vendoring). The host identifies itself by the room code plus a public key the server hands out;
+clients pin it for the session. 3DS random numbers: libctru's PS service is believed to provide secure random
+bytes; **unverified**, and Azahar may not emulate it, so a fallback entropy source must be chosen and
+reviewed. This protects against eavesdropping and injection, not against a malicious peer who owns a real
+session slot; that is what host authority and validation (section 8) are for.
+
+**Privacy.** In direct and hole-punched modes each player learns the other's public IP. Relay-only mode hides it;
+offer it as an option.
+
+**Failure handling.** A client silent for 4 s on the internet (2 s on LAN) is dropped (the host's slot can switch to AI
+or despawn **[needs game]**). A host silent for 6 s ends the session for clients. A reconnect within 20 s
+with the same session key resumes with a full snapshot. Join in progress: full snapshot plus the event log
+since level start, or wait for the next checkpoint **[needs game]**.
+
+**Rights note.** Running a public matchmaking or relay service, and distributing builds that connect to it,
+is a separate matter from the consent already described for the port itself. It belongs in
+`docs/RIGHTS_CHECKLIST.md` (not yet written) before any public build.
+
+## 8. Progression: each client keeps its own
+Everything the character earns lives in that player's own save. The host's save holds the campaign state
+(story and mission progress, host character).
+
+- **Handshake:** the client sends its character profile: a version number, character ID, level, equipped
+  item IDs and unlock flags, with a checksum. It sends **IDs and levels, never computed stats.** The host
+  derives stats from its own game data, so a client cannot claim a stat value the game could not produce
+  (it can still claim items it does not own; see below).
+- **Grants:** XP, currency, loot and unlocks are decided by the host and sent to the earning client as reliable
+  events carrying a grant ID (session, counter). The client applies each grant ID once to its own save, so a
+  resent or duplicate event cannot pay twice.
+- **Saving:** the client writes its save at checkpoints, using write-to-temp-then-rename so a disconnect or crash
+  cannot corrupt it. A client that drops mid-level keeps the grants it already applied.
+- **Host-side validation:** the host rejects a profile whose version is unknown, whose level or item IDs do not
+  exist or are out of range, or whose checksum is wrong. Whether it also checks that the items are plausible for
+  that level is a policy choice; a modified save can always own items it should not.
+- **Trust:** progression is local and the host does not verify ownership, so play with people you trust. Making
+  it cheat-resistant would need a server-side record of progression, which is out of scope.
+- **Story credit:** whether a client gets mission or story completion credit in its own save is undecided.
+  See questions.
+
+## 9. Code layout and testing
 Pure C in `src/net/` so it runs on the host build and under the existing ASan/UBSan checks; only `plat_netio_*`
 touches sockets:
 - `session.c`: handshake, ack bits, reliable event channel, ping.
+- `crypto.c` (vendored library plus a thin wrapper): key exchange, per-datagram encryption, replay rejection.
+- `rendezvous/` (separate small server program, host-testable): room codes, address exchange, relay.
+- `profile.c`: character profile encode/validate and grant-ID tracking.
 - `snapshot.c`: entity quantization, delta encode/decode against a baseline, priority and fragmentation.
 - `interp.c` / `predict.c`: snapshot buffer, interpolation, input history and reconciliation.
 - `replication.h`: the hooks the game implements (list entities with stable ids; read and write an entity's
@@ -110,19 +172,30 @@ touches sockets:
 
 Tests: a simulated link (`netio` fake with configurable loss, delay, jitter, duplication, reordering) driven
 by a fixed clock. Properties to check: snapshot codec round-trips; delta decoding reconstructs the host state
-under 30% loss; reliable events arrive exactly once and in order under loss and reordering; the bandwidth stays
+under 30% loss; tampered, truncated or replayed encrypted datagrams are rejected; a duplicate grant ID is
+applied once; reliable events arrive exactly once and in order under loss and reordering; the bandwidth stays
 within budget for N entities; no packet bytes beyond the declared length are read (fuzzed decode).
 
-## 9. Milestones
-1. Session + reliable channel + simulated link, tests. No game knowledge needed.
-2. Snapshot codec with synthetic entities (delta, priority, fragmenting), tests and a bandwidth report.
-3. Interpolation and prediction on the smoke-test scene: a few synthetic entities and one controllable one,
-   host and client as two Azahar instances, visible on screen. Real 3DS wifi measurement when you have a console.
-4. Hook into the real game after the decompilation exposes the entity list and the controller step.
+## 10. Milestones
+1. Session layer (handshake, acks, reliable events) + simulated link and tests. No game knowledge needed.
+2. Direct connect over the existing netio (LAN and port-forwarded internet), still no encryption: for
+   measurement only, never as a release.
+3. Encryption layer and tests (tamper, replay, truncation). Required before anything is exposed publicly.
+4. Snapshot codec with synthetic entities (delta, priority, fragmenting), tests and a bandwidth report.
+5. Interpolation and prediction on the smoke-test scene (synthetic entities, one controllable), two Azahar
+   instances locally, then a simulated 100 ms / 3% loss link. Real 3DS wifi and internet measurements when you
+   have a console.
+6. Rendezvous server, hole punching, relay fallback.
+7. Profile handshake, grants and saving on top of the real game's character data (after decompilation).
+8. Hook into the real game (entity list and controller step, after decompilation).
+Stretch: 3-4 players, PC client.
 
-## 10. Open questions
-- Is a PC client ever wanted, or only 3DS? (PC would drop the shared-float-behavior assumption.)
-- Is internet play wanted, or LAN only? Internet needs NAT traversal or a relay and real security.
+## 11. Open questions
+- Who runs the rendezvous/relay server, and is paying for it acceptable? Without one, internet play means port
+  forwarding by the host (Stage 1 only).
+- Does a client get mission/story completion credit in its own save, or only XP, loot and character progress?
+- Is a modified client allowed to claim items it does not own (the "trust friends" policy above), or should the
+  host reject any item ID that is not plausible for the claimed level?
+- PC client (stretch): it needs a real renderer and audio backend for the host build, which is headless today.
+  Float differences between PC and 3DS do not matter for replication (option C), only for a lockstep design.
 - Does the original game run its sim at 30 or 60 Hz, and is its update order fixed? **[needs game]**
-- Should clients keep their own character progression, or play only on the host's save?
-- Is two-player-only an acceptable first target? It would simplify priority and bandwidth.
