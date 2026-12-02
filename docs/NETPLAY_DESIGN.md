@@ -155,8 +155,17 @@ Everything the character earns lives in that player's own save. The host's save 
   that level is a policy choice; a modified save can always own items it should not.
 - **Trust:** progression is local and the host does not verify ownership, so play with people you trust. Making
   it cheat-resistant would need a server-side record of progression, which is out of scope.
-- **Story credit:** whether a client gets mission or story completion credit in its own save is undecided.
-  See questions.
+- **Story credit (decided):** a client earns mission and story completion credit in its own save, as long as it has
+  already finished the previous prerequisite level on that same difficulty. The character profile therefore
+  also carries the client's completed levels per difficulty.
+  - The host sends a reliable "level complete" event (level, difficulty, grant ID) to every connected client.
+  - The client's own save is the judge: on receipt it checks its own record, applies the credit if the
+    prerequisite is done on that difficulty, and otherwise ignores the credit (it still keeps XP, loot and
+    character progress). Events arrive in order, so finishing two levels in a row in one session credits both.
+  - A client that is not connected when the level completes gets no credit, except that one reconnecting
+    within the 20 s resume window is sent the pending event.
+  - The prerequisite map (which level unlocks which) comes from the game's own data **[needs game]**.
+  - XP, loot and character progress are earned by every client as they happen, with no prerequisite.
 
 ## 9. Code layout and testing
 Pure C in `src/net/` so it runs on the host build and under the existing ASan/UBSan checks; only `plat_netio_*`
@@ -193,7 +202,8 @@ Stretch: 3-4 players, PC client.
 ## 11. Open questions
 - Who runs the rendezvous/relay server, and is paying for it acceptable? Without one, internet play means port
   forwarding by the host (Stage 1 only).
-- Does a client get mission/story completion credit in its own save, or only XP, loot and character progress?
+- Can a client join a level it has not unlocked (it would play, earn XP and loot, but get no story credit)?
+  Or does the host refuse the join?
 - Is a modified client allowed to claim items it does not own (the "trust friends" policy above), or should the
   host reject any item ID that is not plausible for the claimed level?
 - PC client (stretch): it needs a real renderer and audio backend for the host build, which is headless today.
