@@ -22,6 +22,7 @@ endif()
 add_executable(mua_host
     src/main.c
     src/game/game.c
+    src/game/audio_smoke.c
     src/platform/host/platform_host.c
     src/platform/host/gfx_host.c
     src/platform/host/audio_host.c
@@ -47,6 +48,11 @@ add_executable(test_audio_host tests/test_audio_host.c src/platform/host/audio_h
 target_include_directories(test_audio_host PRIVATE src/platform/host)
 target_link_libraries(test_audio_host PRIVATE mua_common)
 add_test(NAME audio_host COMMAND test_audio_host)
+
+add_executable(test_audio_smoke tests/test_audio_smoke.c src/game/audio_smoke.c src/platform/host/audio_host.c)
+target_include_directories(test_audio_smoke PRIVATE src/platform/host src/game)
+target_link_libraries(test_audio_smoke PRIVATE mua_common)
+add_test(NAME audio_smoke COMMAND test_audio_smoke)
 
 add_executable(test_texutil tests/test_texutil.c)
 target_link_libraries(test_texutil PRIVATE mua_common)

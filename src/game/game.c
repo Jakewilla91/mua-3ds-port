@@ -3,6 +3,7 @@
 #include <string.h>
 #include "platform/texutil.h"
 #include "probe_textures.h"   /* generated: tools/assetconv/gen_probe.py */
+#include "audio_smoke.h"
 #include "format_probe.h"     /* generated: tools/assetconv/gen_format_probe.py */
 
 /* Placeholder. Decompiled/reconstructed game logic goes in this directory,
@@ -40,8 +41,6 @@ static PlatMesh    g_fmt_mesh[NUM_FMT_CELLS];
 static PlatMesh    g_fmt_bg;
 static int         g_page;      /* 0 = RGBA8 vs ETC1, 1 = format grid */
 
-static PlatSound g_beep;
-static float g_beep_timer;
 
 typedef struct { float pos[3]; float uv[2]; uint8_t color[4]; } Vertex;
 
@@ -180,25 +179,7 @@ bool game_init(void)
     g_stage.tex_unit = 0;
     g_stage.texcoord = 0;
 
-    /* Audio smoke test: a 0.25 s, 440 Hz PCM16 beep, replayed once a second. */
-    {
-        static int16_t beep[8000];
-        const int n = 8000;
-        for (int i = 0; i < n; i++) {
-            /* triangle wave, period 32000/440 ~ 72.7 samples */
-            float ph = (float)i * 440.0f / 32000.0f;
-            ph -= (float)(int)ph;
-            float tri = ph < 0.5f ? ph * 4.0f - 1.0f : 3.0f - ph * 4.0f;
-            beep[i] = (int16_t)(tri * 12000.0f);
-        }
-        PlatSoundDesc d = { 0 };
-        d.format = PLAT_SND_PCM16_MONO;
-        d.sample_rate = 32000;
-        d.num_samples = n;
-        g_beep = plat_audio_sound_create(beep, sizeof beep, &d);
-        plat_log("game_init: beep sound handle %u (0 = creation failed)", (unsigned)g_beep);
-        g_beep_timer = 0.0f;
-    }
+    if (!audio_smoke_init()) plat_log("game_init: audio smoke test sounds failed to create (continuing)");
 
     int bad = -1;
     PlatCombinerResult cr = plat_gfx_set_combiner(&g_stage, 1, &bad);
@@ -224,14 +205,7 @@ void game_update(float dt)
 
     if (in.down & BTN_A) g_page ^= 1;         /* bottom screen: page 0 <-> 1 */
 
-    g_beep_timer -= dt;
-    if (g_beep_timer <= 0.0f && g_beep != PLAT_SOUND_NONE) {
-        PlatPlayParams pp;
-        plat_audio_default_play_params(&pp);
-        pp.volume = 0.6f;
-        plat_audio_play(g_beep, &pp);
-        g_beep_timer = 1.0f;
-    }
+    audio_smoke_update(dt);
 }
 
 void game_render(void)
@@ -268,6 +242,7 @@ void game_render(void)
 
 void game_shutdown(void)
 {
+    audio_smoke_shutdown();
     plat_gfx_mesh_destroy(g_mesh);
     plat_gfx_mesh_destroy(g_mesh_far);
     plat_gfx_mesh_destroy(g_mesh_back);
