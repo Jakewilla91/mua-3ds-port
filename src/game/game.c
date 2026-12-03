@@ -1,4 +1,5 @@
 #include "game.h"
+#include "gfx_probe.h"
 #include "platform/platform.h"
 #include <string.h>
 #include "platform/texutil.h"
@@ -42,7 +43,7 @@ static PlatTexture g_fmt_tex[NUM_FMT_CELLS];
 static PlatMesh    g_fmt_mesh[NUM_FMT_CELLS];
 static PlatMesh    g_fmt_bg;
 static int         g_failed_resources;
-static int         g_page;      /* 0 = RGBA8 vs ETC1, 1 = format grid */
+static int         g_page;      /* 0 = RGBA8 vs ETC1, 1 = format grid, 2 = lighting/fog/texmtx/KONST/registers */
 
 
 typedef struct { float pos[3]; float uv[2]; uint8_t color[4]; } Vertex;
@@ -176,7 +177,7 @@ bool game_init(void)
 
     /* Classic GX "modulate": out = texture * raster, color and alpha. */
     PlatTevChannel mod = { PLAT_TEV_ZERO, PLAT_TEV_TEXTURE, PLAT_TEV_RASTER, PLAT_TEV_ZERO,
-                           PLAT_TEV_ADD, PLAT_TEV_BIAS_0, PLAT_TEV_SCALE_1, true, 0 };
+                           PLAT_TEV_ADD, PLAT_TEV_BIAS_0, PLAT_TEV_SCALE_1, true, 0, 0 };
     g_stage.color = mod;
     g_stage.alpha = mod;
     g_stage.tex_unit = 0;
@@ -202,7 +203,8 @@ bool game_init(void)
      * simply not drawn) and the failure is shown, not fatal. */
     PlatMesh    meshes[]   = { g_mesh, g_mesh_far, g_mesh_back, g_mesh_quad, g_mesh_quad_etc1, g_fmt_bg };
     PlatTexture textures[] = { g_tex, g_tex_pos, g_tex_etc1 };
-    g_failed_resources = 0;
+    gfx_probe_init();
+    g_failed_resources = gfx_probe_failed_resources();
     for (size_t i = 0; i < sizeof meshes / sizeof *meshes; i++)     if (meshes[i] == PLAT_MESH_NONE) g_failed_resources++;
     for (size_t i = 0; i < sizeof textures / sizeof *textures; i++) if (textures[i] == PLAT_TEXTURE_NONE) g_failed_resources++;
     for (int i = 0; i < NUM_FMT_CELLS; i++)
@@ -234,7 +236,7 @@ void game_update(float dt)
         if (plat_input_poll_player(pl, &rin) && (rin.held & BTN_A)) g_remote_tint |= 0x60u << (32 - 8 * pl);
     }
 
-    if (in.down & BTN_A) g_page ^= 1;         /* bottom screen: page 0 <-> 1 */
+    if (in.down & BTN_A) g_page = (g_page + 1) % 3;   /* bottom screen: pages 0, 1, 2 */
 
     audio_smoke_update(dt);
 }
@@ -255,7 +257,9 @@ void game_render(void)
     plat_gfx_begin_screen(SCREEN_BOTTOM);
     plat_gfx_clear(0x101018FFu);
     plat_gfx_set_render_state(&g_state);
-    if (g_page == 0) {
+    if (g_page == 2) {
+        gfx_probe_render(g_time);
+    } else if (g_page == 0) {
         plat_gfx_bind_texture(0, g_tex_pos, NULL);     /* left: uncompressed */
         plat_gfx_draw(g_mesh_quad);
         plat_gfx_bind_texture(0, g_tex_etc1, NULL);    /* right: ETC1 */
@@ -273,6 +277,7 @@ void game_render(void)
 
 void game_shutdown(void)
 {
+    gfx_probe_shutdown();
     audio_smoke_shutdown();
     plat_gfx_mesh_destroy(g_mesh);
     plat_gfx_mesh_destroy(g_mesh_far);

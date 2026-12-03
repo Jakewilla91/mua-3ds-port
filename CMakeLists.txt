@@ -7,6 +7,8 @@ enable_testing()
 # Portable code shared by every backend.
 add_library(mua_common STATIC
     src/platform/common/combiner.c
+    src/platform/common/tevlower.c
+    src/platform/common/gfxfx.c
     src/platform/common/meshutil.c
     src/platform/common/audiocommon.c
     src/platform/common/texutil.c
@@ -27,6 +29,7 @@ add_executable(mua_host
     src/main.c
     src/game/game.c
     src/game/audio_smoke.c
+    src/game/gfx_probe.c
     src/platform/host/platform_host.c
     src/platform/host/gfx_host.c
     src/platform/host/audio_host.c
@@ -40,6 +43,14 @@ target_compile_options(mua_host PRIVATE -Wall -Wextra)
 add_executable(test_combiner tests/test_combiner.c)
 target_link_libraries(test_combiner PRIVATE mua_common)
 add_test(NAME combiner COMMAND test_combiner)
+
+add_executable(test_tevlower tests/test_tevlower.c)
+target_link_libraries(test_tevlower PRIVATE mua_common)
+add_test(NAME tevlower COMMAND test_tevlower)
+
+add_executable(test_gfxfx tests/test_gfxfx.c)
+target_link_libraries(test_gfxfx PRIVATE mua_common)
+add_test(NAME gfxfx COMMAND test_gfxfx)
 
 add_executable(test_meshutil tests/test_meshutil.c)
 target_link_libraries(test_meshutil PRIVATE mua_common)
@@ -59,7 +70,7 @@ target_include_directories(test_audio_smoke PRIVATE src/platform/host src/game)
 target_link_libraries(test_audio_smoke PRIVATE mua_common)
 add_test(NAME audio_smoke COMMAND test_audio_smoke)
 
-add_executable(test_resources tests/test_resources.c src/game/game.c src/game/audio_smoke.c
+add_executable(test_resources tests/test_resources.c src/game/game.c src/game/audio_smoke.c src/game/gfx_probe.c
     src/platform/host/platform_host.c src/platform/host/gfx_host.c src/platform/host/audio_host.c
     src/platform/host/netio_host.c)
 target_include_directories(test_resources PRIVATE src/platform/host src/game)

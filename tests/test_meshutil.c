@@ -1,4 +1,5 @@
 #include "platform/meshutil.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -154,8 +155,8 @@ static void test_repack(void)
     PlatCanonVertex o[2];
     CHECK(plat_mesh_repack(s, 2, &L, o));
     CHECK(o[0].pos[0] == 10.0f && o[0].pos[1] == -20.0f && o[0].pos[2] == 30.0f);
-    CHECK(o[0].uv[0] == 1.0f && o[0].uv[1] == 2.0f);     /* v = -1 flips to 1 - (-1) = 2 */
-    CHECK(o[1].uv[0] == 0.0f && o[1].uv[1] == 1.0f);     /* (0, 0) -> (0, 1) */
+    CHECK(o[0].uv[0] == 1.0f && o[0].uv[1] == -1.0f);    /* uv stays in the GX convention (no flip here) */
+    CHECK(o[1].uv[0] == 0.0f && o[1].uv[1] == 0.0f);
     CHECK(o[0].color[0] == 255 && o[0].color[1] == 128 && o[0].color[2] == 0 && o[0].color[3] == 64);
     CHECK(o[1].color[3] == 0);
 
@@ -170,26 +171,64 @@ static void test_repack(void)
         CHECK(q[0].uv[0] == 0.0f && q[0].uv[1] == 0.0f);
         CHECK(q[0].color[0] == 255 && q[0].color[1] == 255 && q[0].color[2] == 255 && q[0].color[3] == 255);
     }
-    { /* uv v flip: u untouched, v' = 1 - v for float uvs, including out-of-range values */
+    { /* uvs pass through unchanged (GX convention; the shader flips v after the texture matrix),
+       * including out-of-range values; set 1 works the same; a one-component uv has v = 0 */
         const float f[5 * 2] = { 0.0f, 0.0f,  1.0f, 0.25f,  0.5f, 1.0f,  -0.5f, 1.5f,  2.0f, -1.0f };
-        typedef struct { float p[2]; float uv[2]; } V;
+        typedef struct { float p[2]; float uv[2]; float uvb[2]; } V;
         V vs[5];
-        for (int i = 0; i < 5; i++) { vs[i].p[0] = vs[i].p[1] = 0.0f; vs[i].uv[0] = f[i * 2]; vs[i].uv[1] = f[i * 2 + 1]; }
+        for (int i = 0; i < 5; i++) {
+            vs[i].p[0] = vs[i].p[1] = 0.0f;
+            vs[i].uv[0] = f[i * 2]; vs[i].uv[1] = f[i * 2 + 1];
+            vs[i].uvb[0] = -f[i * 2]; vs[i].uvb[1] = f[i * 2 + 1] + 3.0f;
+        }
         PlatVertexLayout F; memset(&F, 0, sizeof F);
         F.stride = sizeof(V);
         F.attr[PLAT_ATTR_POSITION]  = (PlatAttr){ true, PLAT_COMP_F32, 2, false, 0 };
         F.attr[PLAT_ATTR_TEXCOORD0] = (PlatAttr){ true, PLAT_COMP_F32, 2, false, 8 };
         PlatCanonVertex q[5];
         CHECK(plat_mesh_repack(vs, 5, &F, q));
-        CHECK(q[0].uv[0] == 0.0f  && q[0].uv[1] == 1.0f);     /* top-left  -> v = 1 */
-        CHECK(q[1].uv[0] == 1.0f  && q[1].uv[1] == 0.75f);
-        CHECK(q[2].uv[0] == 0.5f  && q[2].uv[1] == 0.0f);     /* v = 1 (bottom) -> v = 0 */
-        CHECK(q[3].uv[0] == -0.5f && q[3].uv[1] == -0.5f);
-        CHECK(q[4].uv[0] == 2.0f  && q[4].uv[1] == 2.0f);
-        /* a one-component uv: v reads as 0, so it flips to 1 */
+        for (int i = 0; i < 5; i++) {
+            CHECK(q[i].uv[0] == f[i * 2] && q[i].uv[1] == f[i * 2 + 1]);
+            CHECK(q[i].uv1[0] == 0.0f && q[i].uv1[1] == 0.0f);      /* no set 1 -> (0, 0) */
+        }
+        F.attr[PLAT_ATTR_TEXCOORD1] = (PlatAttr){ true, PLAT_COMP_F32, 2, false, 16 };
+        CHECK(plat_mesh_repack(vs, 5, &F, q));
+        CHECK(q[3].uv1[0] == 0.5f && q[3].uv1[1] == 4.5f);
         F.attr[PLAT_ATTR_TEXCOORD0] = (PlatAttr){ true, PLAT_COMP_F32, 1, false, 8 };
         CHECK(plat_mesh_repack(vs, 5, &F, q));
-        CHECK(q[1].uv[0] == 1.0f && q[1].uv[1] == 1.0f);
+        CHECK(q[1].uv[0] == 1.0f && q[1].uv[1] == 0.0f);
+    }
+    { /* normals: float, s8 (raw, any scale) and normalized s16 all become unit vectors in s8;
+       * missing, zero and NaN normals become +z */
+        typedef struct { float p[3]; float n[3]; } VF;
+        typedef struct { float p[3]; int8_t n[3]; uint8_t pad; } VB;
+        PlatVertexLayout F; memset(&F, 0, sizeof F);
+        VF vf[4] = { { {0,0,0}, {0, 3, 4} }, { {0,0,0}, {0, 0, 0} }, { {0,0,0}, {NAN, 0, 0} }, { {0,0,0}, {-1, 0, 0} } };
+        F.stride = sizeof(VF);
+        F.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 0 };
+        F.attr[PLAT_ATTR_NORMAL]   = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 12 };
+        PlatCanonVertex q[4];
+        CHECK(plat_mesh_repack(vf, 4, &F, q));
+        CHECK(q[0].normal[0] == 0 && q[0].normal[1] == 76 && q[0].normal[2] == 102 && q[0].normal[3] == 0);   /* .6, .8 * 127 */
+        CHECK(q[1].normal[0] == 0 && q[1].normal[1] == 0 && q[1].normal[2] == 127);
+        CHECK(q[2].normal[0] == 0 && q[2].normal[1] == 0 && q[2].normal[2] == 127);
+        CHECK(q[3].normal[0] == -127 && q[3].normal[1] == 0 && q[3].normal[2] == 0);
+        VB vb[2] = { { {0,0,0}, {0, 0, 64}, 0 }, { {0,0,0}, {-45, 45, 0}, 0 } };      /* GX-style 1/64 fixed point */
+        VB* pvb = vb;
+        PlatVertexLayout B; memset(&B, 0, sizeof B);
+        B.stride = sizeof(VB);
+        B.attr[PLAT_ATTR_POSITION] = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 0 };
+        B.attr[PLAT_ATTR_NORMAL]   = (PlatAttr){ true, PLAT_COMP_S8, 3, false, 12 };
+        CHECK(plat_mesh_repack(pvb, 2, &B, q));
+        CHECK(q[0].normal[2] == 127 && q[0].normal[0] == 0);
+        CHECK(q[1].normal[0] == -90 && q[1].normal[1] == 90 && q[1].normal[2] == 0);
+        /* no normal at all: +z */
+        F.attr[PLAT_ATTR_NORMAL].present = false;
+        CHECK(plat_mesh_repack(vf, 4, &F, q));
+        CHECK(q[0].normal[2] == 127);
+        /* a normal running past the stride is rejected */
+        F.attr[PLAT_ATTR_NORMAL] = (PlatAttr){ true, PLAT_COMP_F32, 3, false, 20 };
+        CHECK(!plat_mesh_repack(vf, 4, &F, q));
     }
     { /* float color: clamp, round, NaN -> 0; 3 components leave alpha opaque */
         float f[3 + 3] = { 0, 0, 0, 2.0f, -1.0f, 0.5f };

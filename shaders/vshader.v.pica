@@ -1,29 +1,51 @@
-; Basic PICA200 vertex shader: position * modelview * projection,
-; texcoord 0 and vertex color passed through.
+; PICA200 vertex shader: transform, per-vertex lighting, texture coordinate generation.
+;
 ; Attribute layout (the one fixed format from plat_mesh_repack, set up in gfx_n3ds.c):
-; v0 = position (3 floats), v1 = texcoord0 (2 floats), v2 = color (4 unsigned bytes).
-; Uniforms: modelview and projection, 4 rows each (see shader_n3ds.c).
+;   v0 = position (3 floats)          v1 = texcoord set 0 (2 floats, GX convention: v = 0 at top)
+;   v2 = texcoord set 1 (2 floats)    v3 = color (4 unsigned bytes, raw 0..255)
+;   v4 = normal (4 signed bytes, raw -127..127, w unused)
+;
+; Uniforms (filled by shader_n3ds.c; the math is include/platform/gfxfx.h and is checked by
+; tests/test_gfxfx.c, this file is its transcription):
+;   projection[4], modelview[4]   matrix rows
+;   texmtx[6]                     two rows per texture unit, applied to (u, v, 0, 1)
+;   uvsel                         x,y,z = UV set (0 or 1) sampled by unit 0,1,2
+;   lamb, lmat, lmode             ambient rgb; material register rgba; (vertex-material, register-material, lighting-on)
+;   lpos[8], lcol[8], latt[8]     per light: position/direction + w, premultiplied color, attenuation k0 k1 k2
+; Disabled lights have a finite unit direction and zero color (plat_light_pack), so nothing
+; here divides by zero.
+; Not modelled: spot cones, specular, projective texgen, non-uniform scale in the modelview
+; (normals use its upper 3x3).
 
 .fvec projection[4], modelview[4]
+.fvec texmtx[6]
+.fvec lpos[8], lcol[8], latt[8]
+.fvec uvsel, lamb, lmat, lmode
 
 .constf consts(0.0, 1.0, 0.0, 0.0)
 .constf colscale(0.00392156862, 0.00392156862, 0.00392156862, 0.00392156862)
+.constf nrmscale(0.00787401575, 0.00787401575, 0.00787401575, 0.0)
 .alias  ones consts.yyyy
+.alias  zero consts.xxxx
 
 .out outpos position
 .out outtc0 texcoord0
+.out outtc1 texcoord1
+.out outtc2 texcoord2
 .out outclr color
 
 .in inpos v0
-.in intex v1
-.in inclr v2
+.in intex0 v1
+.in intex1 v2
+.in inclr v3
+.in innrm v4
 
 .proc main
     ; r0 = (pos.xyz, 1)
     mov r0.xyz, inpos
     mov r0.w,   ones
 
-    ; r1 = modelview * r0
+    ; r1 = eye-space position = modelview * r0
     dp4 r1.x, modelview[0], r0
     dp4 r1.y, modelview[1], r0
     dp4 r1.z, modelview[2], r0
@@ -35,9 +57,206 @@
     dp4 outpos.z, projection[2], r1
     dp4 outpos.w, projection[3], r1
 
-    mov outtc0, intex
-    ; vertex colors are fetched as raw bytes (0..255): scale to 0..1
-    mul outclr, colscale, inclr
+    ; r2 = vertex color scaled to 0..1
+    mul r2, colscale, inclr
+
+    ; r3 = unit eye-space normal = normalize(mat3(modelview) * normal)
+    mul r4, nrmscale, innrm
+    dp3 r3.x, modelview[0], r4
+    dp3 r3.y, modelview[1], r4
+    dp3 r3.z, modelview[2], r4
+    dp3 r5.x, r3, r3
+    rsq r5.x, r5.x
+    mul r3.xyz, r3, r5.xxx
+
+    ; r9 = ambient + sum over lights of color * max(N.L, 0) * attenuation
+    mov r9, lamb
+
+    ; ---- light 0
+    mul r4, lpos[0].wwww, r1
+    add r4, lpos[0], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[0].yyyy, r7
+    mul r8.x, latt[0].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[0].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[0], r6.xxxx
+    add r9, r9, r8
+    ; ---- light 1
+    mul r4, lpos[1].wwww, r1
+    add r4, lpos[1], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[1].yyyy, r7
+    mul r8.x, latt[1].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[1].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[1], r6.xxxx
+    add r9, r9, r8
+    ; ---- light 2
+    mul r4, lpos[2].wwww, r1
+    add r4, lpos[2], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[2].yyyy, r7
+    mul r8.x, latt[2].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[2].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[2], r6.xxxx
+    add r9, r9, r8
+    ; ---- light 3
+    mul r4, lpos[3].wwww, r1
+    add r4, lpos[3], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[3].yyyy, r7
+    mul r8.x, latt[3].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[3].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[3], r6.xxxx
+    add r9, r9, r8
+    ; ---- light 4
+    mul r4, lpos[4].wwww, r1
+    add r4, lpos[4], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[4].yyyy, r7
+    mul r8.x, latt[4].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[4].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[4], r6.xxxx
+    add r9, r9, r8
+    ; ---- light 5
+    mul r4, lpos[5].wwww, r1
+    add r4, lpos[5], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[5].yyyy, r7
+    mul r8.x, latt[5].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[5].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[5], r6.xxxx
+    add r9, r9, r8
+    ; ---- light 6
+    mul r4, lpos[6].wwww, r1
+    add r4, lpos[6], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[6].yyyy, r7
+    mul r8.x, latt[6].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[6].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[6], r6.xxxx
+    add r9, r9, r8
+    ; ---- light 7
+    mul r4, lpos[7].wwww, r1
+    add r4, lpos[7], -r4
+    dp3 r5.x, r4, r4
+    rsq r5.y, r5.x
+    mul r4.xyz, r4, r5.yyy
+    dp3 r6.x, r4, r3
+    max r6.x, zero, r6
+    mul r7.x, r5, r5.yyyy
+    mul r7.x, latt[7].yyyy, r7
+    mul r8.x, latt[7].zzzz, r5
+    add r7.x, r7, r8
+    add r7.x, latt[7].xxxx, r7
+    rcp r7.x, r7.x
+    mul r6.x, r6, r7
+    mul r8, lcol[7], r6.xxxx
+    add r9, r9, r8
+
+    ; lit = min(r9, 1)
+    min r9, ones, r9
+
+    ; r10 = material = lmode.x * vertex color + lmode.y * material register
+    mul r10, lmode.xxxx, r2
+    mov r11, lmat
+    mul r11, lmode.yyyy, r11
+    add r10, r10, r11
+
+    ; r12 = material * lit (rgb), alpha = material alpha
+    mul r12, r10, r9
+    mov r12.w, r10
+
+    ; outclr = vertex color + lighting * (lit color - vertex color)
+    add r12, r12, -r2
+    mul r12, lmode.zzzz, r12
+    add outclr, r2, r12
+
+    ; ---- texture unit 0
+    add r4, intex1, -intex0
+    mul r4, uvsel.xxxx, r4
+    add r4, intex0, r4
+    mov r4.z, zero
+    mov r4.w, ones
+    dp4 r5.x, texmtx[0], r4
+    dp4 r5.y, texmtx[1], r4
+    add r5.y, ones, -r5
+    mov outtc0, r5
+    ; ---- texture unit 1
+    add r4, intex1, -intex0
+    mul r4, uvsel.yyyy, r4
+    add r4, intex0, r4
+    mov r4.z, zero
+    mov r4.w, ones
+    dp4 r5.x, texmtx[2], r4
+    dp4 r5.y, texmtx[3], r4
+    add r5.y, ones, -r5
+    mov outtc1, r5
+    ; ---- texture unit 2
+    add r4, intex1, -intex0
+    mul r4, uvsel.zzzz, r4
+    add r4, intex0, r4
+    mov r4.z, zero
+    mov r4.w, ones
+    dp4 r5.x, texmtx[4], r4
+    dp4 r5.y, texmtx[5], r4
+    add r5.y, ones, -r5
+    mov outtc2, r5
 
     end
 .end

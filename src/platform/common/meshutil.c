@@ -1,5 +1,6 @@
 #include "platform/meshutil.h"
 #include <stdlib.h>
+#include <math.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -166,11 +167,15 @@ bool plat_mesh_repack(const void* src, int vertex_count, const PlatVertexLayout*
     if (!src || !dst || !layout || vertex_count < 0 || layout->stride == 0) return false;
     const PlatAttr* pos = &layout->attr[PLAT_ATTR_POSITION];
     const PlatAttr* uv  = &layout->attr[PLAT_ATTR_TEXCOORD0];
+    const PlatAttr* uv1 = &layout->attr[PLAT_ATTR_TEXCOORD1];
+    const PlatAttr* nrm = &layout->attr[PLAT_ATTR_NORMAL];
     const PlatAttr* col = &layout->attr[PLAT_ATTR_COLOR0];
     int stride = layout->stride;
 
     if (!pos->present || pos->normalized || !attr_ok(pos, stride)) return false;
     if (uv->present && !attr_ok(uv, stride)) return false;
+    if (uv1->present && !attr_ok(uv1, stride)) return false;
+    if (nrm->present && !attr_ok(nrm, stride)) return false;
     if (col->present && !attr_ok(col, stride)) return false;
 
     /* Colors are "unit range" (0..1 -> 0..255) when float or normalized. */
@@ -186,12 +191,29 @@ bool plat_mesh_repack(const void* src, int vertex_count, const PlatVertexLayout*
         o->pos[2] = pos->count >= 3 ? read_comp(vp + pos->offset, pos, 2) : 0.0f;
         if (pos->count < 2) o->pos[1] = 0.0f;
 
-        o->uv[0] = o->uv[1] = 0.0f;
-        if (uv->present) {
-            o->uv[0] = read_comp(vp + uv->offset, uv, 0);
-            /* GX has v = 0 at the TOP of an image, the 3DS hardware has it at the bottom
-             * (seen on Azahar), so flip v. A missing second component reads as 0 first. */
-            o->uv[1] = 1.0f - (uv->count >= 2 ? read_comp(vp + uv->offset, uv, 1) : 0.0f);
+        const PlatAttr* uvs[2] = { uv, uv1 };
+        float* uvo[2] = { o->uv, o->uv1 };
+        for (int t = 0; t < 2; t++) {
+            uvo[t][0] = uvo[t][1] = 0.0f;
+            if (!uvs[t]->present) continue;
+            uvo[t][0] = read_comp(vp + uvs[t]->offset, uvs[t], 0);
+            uvo[t][1] = uvs[t]->count >= 2 ? read_comp(vp + uvs[t]->offset, uvs[t], 1) : 0.0f;
+        }
+
+        {   /* normal: direction only, so S8 with a GX fraction, normalized or float all work */
+            float n[3] = { 0.0f, 0.0f, 1.0f };
+            if (nrm->present) {
+                for (int k = 0; k < 3; k++) n[k] = k < nrm->count ? read_comp(vp + nrm->offset, nrm, k) : 0.0f;
+                float len2 = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+                if (!(len2 > 1e-20f) || !isfinite(len2)) { n[0] = 0.0f; n[1] = 0.0f; n[2] = 1.0f; len2 = 1.0f; }
+                float inv = 1.0f / sqrtf(len2);
+                for (int k = 0; k < 3; k++) n[k] *= inv;
+            }
+            for (int k = 0; k < 3; k++) {
+                float q = n[k] * 127.0f;
+                o->normal[k] = (int8_t)(q >= 0.0f ? q + 0.5f : q - 0.5f);
+            }
+            o->normal[3] = 0;
         }
 
         for (int k = 0; k < 4; k++) o->color[k] = 255;

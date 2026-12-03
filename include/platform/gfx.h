@@ -180,7 +180,8 @@ void plat_gfx_set_fog(const PlatFog* fog);
 /* ------------------------------------------------------------------ */
 typedef struct {
     bool     enabled;
-    float    pos[3];          /* view space; w=0 directional handled by `directional` */
+    float    pos[3];          /* view space. Point light: its position. Directional: the direction
+                               * TOWARD the light (need not be unit length; zero is replaced) */
     bool     directional;
     float    color[3];
     float    atten[3];        /* constant, linear, quadratic (point lights) */
@@ -192,6 +193,8 @@ typedef struct {
     float    material_diffuse[4];
     int      light_count;
     PlatLight lights[8];
+    bool     material_from_vertex;  /* GX_SRC_VTX: the vertex color is the material; false: material_diffuse
+                                     * (a zero-initialized state means the material register) */
 } PlatLightState;
 
 void plat_gfx_set_lighting(const PlatLightState* ls);
@@ -227,8 +230,11 @@ typedef struct {
     PlatTevOp    op;
     PlatTevBias  bias;
     PlatTevScale scale;
-    bool         clamp;
+    bool         clamp;        /* false is treated as true on the 3DS (its combiner always clamps) */
     uint8_t      out_reg;      /* 0 = PREV, 1..3 = REG0..REG2 */
+    uint8_t      alpha_mask;   /* COLOR channel only: bit 0..3 = input a..d reads the ALPHA of its
+                                * source (broadcast to rgb) instead of its color, like GX's
+                                * TEXA / RASA / A0. Ignored in the alpha channel. */
 } PlatTevChannel;
 
 typedef struct {

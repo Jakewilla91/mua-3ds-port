@@ -15,8 +15,8 @@ your installed devkitPro / citro3d headers before relying on any of them.
 | Primitives | triangles, strips, fans, quads, lines, points | no quads or fans in hardware | `PlatPrimitive` | `plat_mesh_triangulate()` (`meshutil.c`) converts quads, fans and strips to triangle lists; lines/points need a separate path |
 | Vertex format | descriptor-driven, indexed attribute arrays | vertex shader reads attribute loaders | `PlatVertexLayout` | Converter flattens indexed GX attribute streams into interleaved vertices |
 | Vertex processing | fixed function | programmable vertex shader only | n/a | Write one general vertex shader that does GX-style transform, lighting inputs, and texgen |
-| Lights | 8 hardware lights | 8 lights, LUT-based | `PlatLightState` | Map point/directional lights; spot cones and special GX lighting modes need review |
-| Fog | GX fog modes | LUT-based fog | `PlatFog` | Build the lookup table from type/start/end/density |
+| Lights | 8 hardware lights | 8 lights, LUT-based | `PlatLightState` | Per-vertex lighting in the vertex shader (point + directional, attenuation, ambient, material from vertex or register). Spot cones, specular and GX's other lighting modes are NOT done |
+| Fog | GX fog modes | LUT-based fog | `PlatFog` | Lookup table rebuilt from type/start/end/density and the current projection (see below) |
 | Alpha test / blend / depth | GX equivalents | citro3d equivalents | `PlatRenderState` | Implemented as direct table mapping in `gfx_n3ds.c` |
 | EFB copy to texture | `GX_CopyTex` | render-to-texture | `plat_gfx_copy_screen_to_texture` | TODO; some effects (reflections, blur) may be cut |
 | Screens | 640x480 (or 16:9) | 400x240 top, 320x240 bottom, 3D | `PlatScreen`, `plat_gfx_set_stereo` | HUD redesign; framebuffers are rotated 90 degrees, so viewport and scissor swap axes |
@@ -33,3 +33,56 @@ your installed devkitPro / citro3d headers before relying on any of them.
 `mua_host` prints a graphics report at exit: draw count, live resources,
 and counts of textures violating 3DS limits, rejected combiners, and meshes
 that need quad conversion. Treat any nonzero "issues" line as a to-do list.
+
+
+## Lighting, fog, texture matrices, KONST colors and combiner lowering
+
+Status: implemented and unit-tested off-hardware (`tests/test_gfxfx.c`, `tests/test_tevlower.c`, `tests/test_meshutil.c`);
+the vertex shader and the citro3d calls are compiled in CI but **never run**. Page 3 of the bottom screen (press A twice)
+draws a probe for all of it, described at the top of `src/game/gfx_probe.c`.
+
+### Canonical vertex (36 bytes)
+position 3f, texcoord set 0 2f, texcoord set 1 2f, color 4 u8, normal 4 s8 (unit * 127). Texture coordinates stay in the GX
+convention; the shader applies the texture matrix and THEN flips v (`1 - v`), so a matrix sees GX coordinates.
+Normals are renormalized when repacked, so any source scale works (GX's 1/64 fixed point included).
+
+### Lighting (`include/platform/gfxfx.h`, `shaders/vshader.v.pica`)
+Per vertex, like GX: `rgb = material * clamp(ambient + sum color_i * max(N.L,0) * atten_i)`, alpha = material alpha.
+The material is the vertex color or `material_diffuse` (`PlatLightState.material_from_vertex`; zero-init = register).
+Not modelled: spot cones, specular, GX alpha channel lighting, per-light diffuse/attenuation function modes, non-uniform
+scale in the modelview (normals use its upper 3x3). `plat_light_eval` is the CPU reference of the shader and is tested
+against hand-worked values; the shader itself is a transcription that cannot be run here.
+
+### Texture matrices
+One per unit (3), applied to `(u, v, 0, 1)`, rows 0 and 1 only: projective texgen (a third row) is not possible.
+Each unit samples UV set 0 or 1 (chosen by the combiner stage that reads it; one unit cannot be asked for two sets).
+UV set 2 and above are unsupported (the canonical vertex has two).
+
+### Fog
+GX formulas on eye distance (linear, exp, exp2 - the textbook forms, not GX's hardware approximation). The PICA fog unit
+is a 128-entry table over window depth, so the table is rebuilt (lazily, before a draw) when the fog or the projection
+changes: `plat_fog_depth_to_distance` inverts `depth = 1 + z_clip / w_clip` for the current projection. Uses `FogLut_FromArray`
+with 128 values followed by 128 differences, `C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false)`.
+
+### Combiner (`include/platform/tevlower.h`, `src/platform/common/tevlower.c`)
+`plat_tev_lower` turns a GX stage list into a PICA program; the host backend runs it too.
+- ZERO/ONE/HALF/KONST become 8-bit constants read from the stage's single constant color, through "one minus", the alpha
+  broadcast or an R/G/B broadcast. A stage whose constants one color cannot present (for example two unrelated KONST colors
+  in different operands) is rejected, not approximated.
+- PREV and REG0..2 start at zero. The previous stage's output is the chain; ONE extra value (rgb and alpha separately) can
+  live in the buffer, loaded after stage 0..3. Values needed two or more stages later, or PREV's final value when it was
+  written early, use it; a final copy stage is appended when needed (and counts against the 6 stages).
+- `alpha_mask` lets color inputs read alpha (TEXA, RASA, A0).
+- 0.5x scale and +/-0.5 bias are folded where exact (lerp for averages, constant folding); otherwise rejected.
+- Not possible: more than one register live across stages, multiply-subtract, negative constants, `clamp = false`
+  (the 3DS always clamps; the host backend counts these).
+Equivalence of every accepted program with the GX evaluator is tested on random programs (worst difference 0.008, 8-bit
+constants); mutation checks caught 4 of 6 deliberate bugs, the other two were a 1/255 rounding change and a guard that is
+unreachable by construction.
+
+### Unverified (taken from libctru/citro3d documentation, not from a running system)
+- `GPU_TEV_BUFFER_WRITE_CONFIG` stage indexing: "stage k's output is written to the buffer and read by later stages".
+- Buffer initial value (set to 0 explicitly) and what PREVIOUS reads in stage 0 (never emitted; PREV is lowered to a constant).
+- Fog: depth convention (0 = near, matching `C3D_DepthMap(true, 1, 1)`), table layout and entry-to-depth mapping.
+- The 512 KB linear-heap reserve is a guess.
+- picasso accepting the shader exactly as written (CI assembles it; semantics are untested).

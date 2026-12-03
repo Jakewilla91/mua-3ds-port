@@ -4,8 +4,10 @@
  * Implemented: state/format mapping, combiner translation, textures (native-layout
  * data only, no mipmaps), meshes (repacked to one canonical vertex format and
  * triangle lists), drawing, lazy screen binding with clear, viewport, scissor.
- * Still TODO: stereo, lighting, fog, KONST combiner colors, texture matrices,
- * render-to-texture. UNVERIFIED on a running system: viewport/scissor rotation,
+ * Also: combiner programs lowered by platform/tevlower.c (registers via the PICA buffer,
+ * KONST/ZERO/ONE/HALF via the stage constant), per-vertex lighting and texture matrices in
+ * the vertex shader, fog through a depth-indexed lookup table (platform/gfxfx.c).
+ * Still TODO: stereo, render-to-texture. UNVERIFIED on a running system: viewport/scissor rotation,
  * the projection rotation in shader_n3ds.c, texture data size/layout. */
 
 #include "platform/platform.h"
@@ -14,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "platform/meshutil.h"
+#include "platform/tevlower.h"
+#include "platform/gfxfx.h"
 #include "shader_n3ds.h"
 #include "gfx_n3ds.h"
 
@@ -270,8 +274,10 @@ static void attr_setup(void)
     if (g_attr_ready) return;
     AttrInfo_Init(&g_attr);
     AttrInfo_AddLoader(&g_attr, 0, GPU_FLOAT, 3);           /* v0: position */
-    AttrInfo_AddLoader(&g_attr, 1, GPU_FLOAT, 2);           /* v1: texcoord0 */
-    AttrInfo_AddLoader(&g_attr, 2, GPU_UNSIGNED_BYTE, 4);   /* v2: color, raw 0..255, scaled in the shader */
+    AttrInfo_AddLoader(&g_attr, 1, GPU_FLOAT, 2);           /* v1: texcoord set 0 */
+    AttrInfo_AddLoader(&g_attr, 2, GPU_FLOAT, 2);           /* v2: texcoord set 1 */
+    AttrInfo_AddLoader(&g_attr, 3, GPU_UNSIGNED_BYTE, 4);   /* v3: color, raw 0..255, scaled in the shader */
+    AttrInfo_AddLoader(&g_attr, 4, GPU_BYTE, 4);            /* v4: normal, raw -127..127, w unused */
     g_attr_ready = true;
 }
 
@@ -329,7 +335,7 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
     m->ibo = ibo;
     m->index_count = nout;
     BufInfo_Init(&m->buf);
-    BufInfo_Add(&m->buf, vbo, PLAT_CANON_VERTEX_BYTES, 3, 0x210);   /* attributes 0,1,2 in memory order */
+    BufInfo_Add(&m->buf, vbo, PLAT_CANON_VERTEX_BYTES, 5, 0x43210);   /* attributes 0..4 in memory order */
     return (PlatMesh)(slot + 1);
 }
 
@@ -380,34 +386,122 @@ void plat_gfx_set_render_state(const PlatRenderState* rs)
     }
 }
 
+/* ---------------- fog, lighting, texture matrices ---------------- */
+
+/* Fog is a 128-entry table indexed by window depth. Its contents depend on both the fog
+ * parameters and the projection (distance <-> depth), so it is rebuilt lazily before a draw
+ * after either changes. The depth convention (depth 0 = near, from C3D_DepthMap) and the
+ * C3D_FogLut / FogLut_FromArray layout (128 values then 128 differences) are
+ * UNVERIFIED on a running system. */
+static C3D_FogLut g_fog_lut;
+static PlatFog    g_fog = { PLAT_FOG_NONE, 0.0f, 0.0f, 0.0f, 0 };
+static float      g_proj[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+static bool       g_fog_dirty = true;
+
+static void fog_apply(void)
+{
+    if (!g_fog_dirty) return;
+    g_fog_dirty = false;
+    if (g_fog.type == PLAT_FOG_NONE) {
+        C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
+        return;
+    }
+    float v[PLAT_FOG_LUT_SIZE], d[PLAT_FOG_LUT_SIZE], data[2 * PLAT_FOG_LUT_SIZE];
+    plat_fog_build_lut(&g_fog, g_proj, v, d);
+    memcpy(data, v, sizeof v);
+    memcpy(data + PLAT_FOG_LUT_SIZE, d, sizeof d);
+    FogLut_FromArray(&g_fog_lut, data);
+    C3D_FogLutBind(&g_fog_lut);
+    /* rgba is 0xRRGGBBAA; the fog color register wants R in the low byte */
+    u32 r = (g_fog.rgba >> 24) & 0xFF, g = (g_fog.rgba >> 16) & 0xFF, b = (g_fog.rgba >> 8) & 0xFF;
+    C3D_FogColor(r | (g << 8) | (b << 16));
+    C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
+}
+
 void plat_gfx_set_fog(const PlatFog* fog)
-{ (void)fog; /* TODO: build a fog lookup table (C3D_FogLut) from type/start/end/density */ }
+{
+    PlatFog f = fog ? *fog : (PlatFog){ PLAT_FOG_NONE, 0.0f, 0.0f, 0.0f, 0 };
+    if (memcmp(&f, &g_fog, sizeof f) == 0) return;
+    g_fog = f;
+    g_fog_dirty = true;
+}
+
 void plat_gfx_set_lighting(const PlatLightState* ls)
-{ (void)ls; /* TODO: C3D_LightEnv + C3D_Light per entry; PICA lighting is LUT-based */ }
+{
+    PlatLightState none;
+    if (!ls) { memset(&none, 0, sizeof none); ls = &none; }
+    PlatLightUniforms u;
+    plat_light_pack(ls, &u);
+    n3ds_shader_set_lighting(&u);
+}
+
 void plat_gfx_set_modelview(const float m[16])
 { n3ds_shader_set_modelview(m); }
+
 void plat_gfx_set_projection(const float m[16])
-{ n3ds_shader_set_projection(m); }
-void plat_gfx_set_texture_matrix(int unit, const float m[16])
-{ (void)unit;(void)m; /* TODO: shader uniform per unit, or pre-bake into UVs offline */ }
-
-/* ---------------- combiner (implemented, minus the TODO sources) ---------------- */
-
-static bool map_src(PlatTevInput in, int tex_unit, GPU_TEVSRC* out)
 {
-    switch (in) {
-        case PLAT_TEV_PREV:    *out = GPU_PREVIOUS; return true;
-        case PLAT_TEV_KONST:   *out = GPU_CONSTANT; return true;
-        case PLAT_TEV_RASTER:  *out = GPU_PRIMARY_COLOR; return true;
-        case PLAT_TEV_TEXTURE:
-            *out = (GPU_TEVSRC)(GPU_TEXTURE0 + (tex_unit > 2 ? 2 : tex_unit));
-            return true;
-        default:
-            /* ZERO / ONE / HALF need the stage's single constant slot, and
-             * REG0..2 have no direct PICA equivalent (only the previous
-             * stage buffer). TODO: lower these during classification by
-             * rewriting stages, then remove this fallback. */
-            return false;
+    n3ds_shader_set_projection(m);
+    if (g_fog.type != PLAT_FOG_NONE && memcmp(g_proj, m, sizeof g_proj) != 0) g_fog_dirty = true;
+    memcpy(g_proj, m, sizeof g_proj);
+}
+
+/* Texture matrices and the UV set each unit samples go to the shader together. */
+static PlatTexUniforms g_texu;
+static bool            g_texu_init;
+
+static void texu_init(void)
+{
+    if (g_texu_init) return;
+    memset(&g_texu, 0, sizeof g_texu);
+    for (int u = 0; u < PICA_TEXMTX_UNITS; u++) {
+        plat_texmtx_row(NULL, 0, g_texu.row[2 * u]);
+        plat_texmtx_row(NULL, 1, g_texu.row[2 * u + 1]);
+    }
+    g_texu_init = true;
+}
+
+void plat_gfx_set_texture_matrix(int unit, const float m[16])
+{
+    if (unit < 0 || unit >= PICA_TEXMTX_UNITS) return;
+    texu_init();
+    plat_texmtx_row(m, 0, g_texu.row[2 * unit]);
+    plat_texmtx_row(m, 1, g_texu.row[2 * unit + 1]);
+    n3ds_shader_set_texture(&g_texu);
+}
+
+/* ---------------- combiner ---------------- */
+
+static GPU_TEVSRC map_src(uint8_t src)
+{
+    switch (src) {
+        case PICA_SRC_PRIMARY: return GPU_PRIMARY_COLOR;
+        case PICA_SRC_TEX0:    return GPU_TEXTURE0;
+        case PICA_SRC_TEX1:    return GPU_TEXTURE1;
+        case PICA_SRC_TEX2:    return GPU_TEXTURE2;
+        case PICA_SRC_PREV:    return GPU_PREVIOUS;
+        case PICA_SRC_BUFFER:  return GPU_PREVIOUS_BUFFER;
+        default:               return GPU_CONSTANT;
+    }
+}
+
+static GPU_TEVOP_RGB map_op_rgb(const PicaOperand* o)
+{
+    switch (o->comp) {
+        case PICA_COMP_ALPHA: return o->inv ? GPU_TEVOP_RGB_ONE_MINUS_SRC_ALPHA : GPU_TEVOP_RGB_SRC_ALPHA;
+        case PICA_COMP_R:     return o->inv ? GPU_TEVOP_RGB_ONE_MINUS_SRC_R : GPU_TEVOP_RGB_SRC_R;
+        case PICA_COMP_G:     return o->inv ? GPU_TEVOP_RGB_ONE_MINUS_SRC_G : GPU_TEVOP_RGB_SRC_G;
+        case PICA_COMP_B:     return o->inv ? GPU_TEVOP_RGB_ONE_MINUS_SRC_B : GPU_TEVOP_RGB_SRC_B;
+        default:              return o->inv ? GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR : GPU_TEVOP_RGB_SRC_COLOR;
+    }
+}
+
+static GPU_TEVOP_A map_op_alpha(const PicaOperand* o)
+{
+    switch (o->comp) {
+        case PICA_COMP_R: return o->inv ? GPU_TEVOP_A_ONE_MINUS_SRC_R : GPU_TEVOP_A_SRC_R;
+        case PICA_COMP_G: return o->inv ? GPU_TEVOP_A_ONE_MINUS_SRC_G : GPU_TEVOP_A_SRC_G;
+        case PICA_COMP_B: return o->inv ? GPU_TEVOP_A_ONE_MINUS_SRC_B : GPU_TEVOP_A_SRC_B;
+        default:          return o->inv ? GPU_TEVOP_A_ONE_MINUS_SRC_ALPHA : GPU_TEVOP_A_SRC_ALPHA;
     }
 }
 
@@ -431,45 +525,44 @@ static GPU_TEVSCALE map_scale(int s)
 
 PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int count, int* bad_stage)
 {
-    if (count > 6) {
-        if (bad_stage) *bad_stage = 6;
-        return PLAT_COMBINER_TOO_MANY_STAGES;
-    }
+    /* Lower first: a failure leaves hardware state untouched. */
+    PicaProgram prog;
+    PlatCombinerResult r = plat_tev_lower(stages, count, &prog, bad_stage);
+    if (r != PLAT_COMBINER_OK) return r;
 
-    /* Validate everything first so a failure leaves hardware state untouched. */
-    PlatCombMapping cm[6], am[6];
-    GPU_TEVSRC csrc[6][3], asrc[6][3];
-    for (int i = 0; i < count; i++) {
-        cm[i] = plat_combiner_classify(&stages[i].color);
-        am[i] = plat_combiner_classify(&stages[i].alpha);
-        bool ok = cm[i].func != PLAT_COMB_UNSUPPORTED && am[i].func != PLAT_COMB_UNSUPPORTED;
-        int cn = plat_combiner_operand_count(cm[i].func);
-        int an = plat_combiner_operand_count(am[i].func);
-        for (int k = 0; ok && k < 3; k++) {
-            /* Unused operand slots are don't-care (classify leaves them ZERO, which
-             * map_src rejects); give them a harmless source instead of failing. */
-            if (k < cn) ok = map_src(cm[i].src[k], stages[i].tex_unit, &csrc[i][k]);
-            else        csrc[i][k] = GPU_PREVIOUS;
-            if (ok && k < an) ok = map_src(am[i].src[k], stages[i].tex_unit, &asrc[i][k]);
-            else if (ok)      asrc[i][k] = GPU_PREVIOUS;
-        }
-        if (!ok) { if (bad_stage) *bad_stage = i; return PLAT_COMBINER_UNSUPPORTED_STAGE; }
-    }
-
-    for (int i = 0; i < count; i++) {
+    u32 buf_rgb = 0, buf_a = 0;
+    for (int i = 0; i < prog.count; i++) {
+        const PicaStage* ps = &prog.st[i];
         C3D_TexEnv* env = C3D_GetTexEnv(i);
         C3D_TexEnvInit(env);
-        C3D_TexEnvSrc(env, C3D_RGB,   csrc[i][0], csrc[i][1], csrc[i][2]);
-        C3D_TexEnvSrc(env, C3D_Alpha, asrc[i][0], asrc[i][1], asrc[i][2]);
-        C3D_TexEnvFunc(env, C3D_RGB,   map_func(cm[i].func));
-        C3D_TexEnvFunc(env, C3D_Alpha, map_func(am[i].func));
-        C3D_TexEnvScale(env, C3D_RGB,   map_scale(cm[i].scale));
-        C3D_TexEnvScale(env, C3D_Alpha, map_scale(am[i].scale));
-        /* TODO: C3D_TexEnvColor(env, packed konst_color) when KONST is used. */
+        C3D_TexEnvSrc(env, C3D_RGB,   map_src(ps->rgb.op[0].src), map_src(ps->rgb.op[1].src), map_src(ps->rgb.op[2].src));
+        C3D_TexEnvSrc(env, C3D_Alpha, map_src(ps->a.op[0].src),   map_src(ps->a.op[1].src),   map_src(ps->a.op[2].src));
+        C3D_TexEnvOpRgb(env, map_op_rgb(&ps->rgb.op[0]), map_op_rgb(&ps->rgb.op[1]), map_op_rgb(&ps->rgb.op[2]));
+        C3D_TexEnvOpAlpha(env, map_op_alpha(&ps->a.op[0]), map_op_alpha(&ps->a.op[1]), map_op_alpha(&ps->a.op[2]));
+        C3D_TexEnvFunc(env, C3D_RGB,   map_func(ps->rgb.func));
+        C3D_TexEnvFunc(env, C3D_Alpha, map_func(ps->a.func));
+        C3D_TexEnvScale(env, C3D_RGB,   map_scale(ps->rgb.scale));
+        C3D_TexEnvScale(env, C3D_Alpha, map_scale(ps->a.scale));
+        /* the stage constant, R in the low byte */
+        C3D_TexEnvColor(env, (u32)ps->konst[0] | ((u32)ps->konst[1] << 8) | ((u32)ps->konst[2] << 16) | ((u32)ps->konst[3] << 24));
+        if (i < 4) {
+            if (ps->buf_rgb) buf_rgb |= 1u << i;
+            if (ps->buf_a)   buf_a   |= 1u << i;
+        }
     }
-    /* Stages past `count` may hold an older combiner: reset them to the default
-     * (previous-stage passthrough). */
-    for (int i = count; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+    /* Stages past the program may hold an older combiner: reset to previous-stage passthrough. */
+    for (int i = prog.count; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+
+    /* The buffer: which of stages 0..3 copy their output into it (rgb and alpha separately).
+     * It starts at zero, like an unwritten GX register. */
+    C3D_TexEnvBufColor(0x00000000);
+    C3D_TexEnvBufUpdate(C3D_RGB,   GPU_TEV_BUFFER_WRITE_CONFIG(buf_rgb & 1, (buf_rgb >> 1) & 1, (buf_rgb >> 2) & 1, (buf_rgb >> 3) & 1));
+    C3D_TexEnvBufUpdate(C3D_Alpha, GPU_TEV_BUFFER_WRITE_CONFIG(buf_a & 1,   (buf_a >> 1) & 1,   (buf_a >> 2) & 1,   (buf_a >> 3) & 1));
+
+    /* which UV set each texture unit samples */
+    texu_init();
+    for (int u = 0; u < PICA_MAX_UNITS; u++) g_texu.uvsel[u] = prog.uv_set[u] == 1 ? 1.0f : 0.0f;
+    n3ds_shader_set_texture(&g_texu);
     return PLAT_COMBINER_OK;
 }
 
@@ -494,6 +587,7 @@ void plat_gfx_draw(PlatMesh h)
     activate_target();
     attr_setup();
     MeshSlot* m = &g_mesh[h - 1];
+    fog_apply();
     C3D_SetAttrInfo(&g_attr);
     C3D_SetBufInfo(&m->buf);
     C3D_DrawElements(GPU_TRIANGLES, m->index_count, C3D_UNSIGNED_SHORT, m->ibo);

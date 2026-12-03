@@ -20,6 +20,8 @@ static DVLB_s*        g_dvlb;
 static shaderProgram_s g_prog;
 static int            g_loc_proj = -1;
 static int            g_loc_mv   = -1;
+static int            g_loc_texmtx = -1, g_loc_uvsel = -1, g_loc_lamb = -1, g_loc_lmat = -1,
+                      g_loc_lmode = -1, g_loc_lpos = -1, g_loc_lcol = -1, g_loc_latt = -1;
 static bool           g_ready;
 
 bool n3ds_shader_init(void)
@@ -36,14 +38,37 @@ bool n3ds_shader_init(void)
     C3D_BindProgram(&g_prog);
     g_loc_proj = shaderInstanceGetUniformLocation(g_prog.vertexShader, "projection");
     g_loc_mv   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "modelview");
-    g_ready = g_loc_proj >= 0 && g_loc_mv >= 0;
-    plat_log("shader: uniform locations projection=%d modelview=%d -> %s", g_loc_proj, g_loc_mv, g_ready ? "ok" : "FAILED");
-    if (!g_ready) n3ds_shader_exit();        /* free everything so a retry starts clean */
-    return g_ready;
+    g_loc_texmtx = shaderInstanceGetUniformLocation(g_prog.vertexShader, "texmtx");
+    g_loc_uvsel  = shaderInstanceGetUniformLocation(g_prog.vertexShader, "uvsel");
+    g_loc_lamb   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lamb");
+    g_loc_lmat   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lmat");
+    g_loc_lmode  = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lmode");
+    g_loc_lpos   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lpos");
+    g_loc_lcol   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lcol");
+    g_loc_latt   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "latt");
+    g_ready = g_loc_proj >= 0 && g_loc_mv >= 0 && g_loc_texmtx >= 0 && g_loc_uvsel >= 0 && g_loc_lamb >= 0 &&
+              g_loc_lmat >= 0 && g_loc_lmode >= 0 && g_loc_lpos >= 0 && g_loc_lcol >= 0 && g_loc_latt >= 0;
+    plat_log("shader: uniform locations projection=%d modelview=%d texmtx=%d uvsel=%d lamb=%d lmat=%d lmode=%d lpos=%d lcol=%d latt=%d -> %s",
+             g_loc_proj, g_loc_mv, g_loc_texmtx, g_loc_uvsel, g_loc_lamb, g_loc_lmat, g_loc_lmode, g_loc_lpos,
+             g_loc_lcol, g_loc_latt, g_ready ? "ok" : "FAILED");
+    if (!g_ready) { n3ds_shader_exit(); return false; }   /* free everything so a retry starts clean */
+
+    /* defaults: no lighting, identity texture matrices, every unit on UV set 0 */
+    PlatLightState ls; memset(&ls, 0, sizeof ls);
+    PlatLightUniforms lu; plat_light_pack(&ls, &lu);
+    n3ds_shader_set_lighting(&lu);
+    PlatTexUniforms tu; memset(&tu, 0, sizeof tu);
+    for (int unit = 0; unit < PICA_TEXMTX_UNITS; unit++) {
+        plat_texmtx_row(NULL, 0, tu.row[2 * unit]);
+        plat_texmtx_row(NULL, 1, tu.row[2 * unit + 1]);
+    }
+    n3ds_shader_set_texture(&tu);
+    return true;
 }
 
 void n3ds_shader_exit(void)
 {
+    g_ready = false;
     if (!g_dvlb) return;
     shaderProgramFree(&g_prog);
     DVLB_Free(g_dvlb);
@@ -76,4 +101,25 @@ void n3ds_shader_set_projection(const float m[16])
     C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_proj + 1, -r0[0], -r0[1], -r0[2], -r0[3]);
     for (int i = 2; i < 4; i++)
         C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_proj + i, m[i], m[4 + i], m[8 + i], m[12 + i]);
+}
+
+void n3ds_shader_set_lighting(const PlatLightUniforms* u)
+{
+    if (!g_ready) return;
+    for (int i = 0; i < PLAT_MAX_LIGHTS; i++) {
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_lpos + i, u->pos[i][0],   u->pos[i][1],   u->pos[i][2],   u->pos[i][3]);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_lcol + i, u->color[i][0], u->color[i][1], u->color[i][2], 0.0f);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_latt + i, u->atten[i][0], u->atten[i][1], u->atten[i][2], 0.0f);
+    }
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_lamb,  u->ambient[0],  u->ambient[1],  u->ambient[2],  0.0f);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_lmat,  u->material[0], u->material[1], u->material[2], u->material[3]);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_lmode, u->mode[0],     u->mode[1],     u->mode[2],     0.0f);
+}
+
+void n3ds_shader_set_texture(const PlatTexUniforms* u)
+{
+    if (!g_ready) return;
+    for (int i = 0; i < PICA_TEXMTX_UNITS * 2; i++)
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_texmtx + i, u->row[i][0], u->row[i][1], u->row[i][2], u->row[i][3]);
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_uvsel, u->uvsel[0], u->uvsel[1], u->uvsel[2], 0.0f);
 }

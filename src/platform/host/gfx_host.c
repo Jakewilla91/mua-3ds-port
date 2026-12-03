@@ -7,6 +7,9 @@
 #include "platform/platform.h"
 #include "platform/meshutil.h"
 #include "host_gfx.h"
+#include "platform/tevlower.h"
+#include "platform/gfxfx.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +23,7 @@
 static struct {
     unsigned draws, textures_live, meshes_live, state_sets;
     unsigned bad_textures, bad_combiners, converted_meshes, unsupported_prims, bad_indices;
+    unsigned bad_state, unclamped_combiners;
     unsigned bad_destroys;                 /* destroy of NONE-valid but unused / out-of-range handle */
     unsigned failed_textures, failed_meshes;
     unsigned fail_tex_in, fail_mesh_in;    /* fault injection: fail the Nth next creation (1 = next) */
@@ -154,29 +158,37 @@ void plat_gfx_default_render_state(PlatRenderState* o)
 }
 
 void plat_gfx_set_render_state(const PlatRenderState* rs) { (void)rs; g.state_sets++; }
-void plat_gfx_set_fog(const PlatFog* fog) { (void)fog; g.state_sets++; }
-void plat_gfx_set_lighting(const PlatLightState* ls) { (void)ls; g.state_sets++; }
+void plat_gfx_set_fog(const PlatFog* fog)
+{
+    g.state_sets++;
+    if (fog && fog->type != PLAT_FOG_NONE && (!isfinite(fog->start) || !isfinite(fog->end) || !isfinite(fog->density) ||
+        (fog->type == PLAT_FOG_LINEAR && fog->end < fog->start) || (fog->type != PLAT_FOG_LINEAR && fog->density < 0.0f)))
+        g.bad_state++;
+}
+void plat_gfx_set_lighting(const PlatLightState* ls)
+{
+    g.state_sets++;
+    if (!ls) return;
+    if (ls->light_count < 0 || ls->light_count > PLAT_MAX_LIGHTS) g.bad_state++;
+    PlatLightUniforms u;
+    plat_light_pack(ls, &u);        /* the same packing the 3DS uploads */
+}
 void plat_gfx_set_modelview(const float m[16]) { (void)m; }
 void plat_gfx_set_projection(const float m[16]) { (void)m; }
-void plat_gfx_set_texture_matrix(int unit, const float m[16]) { (void)unit; (void)m; }
+void plat_gfx_set_texture_matrix(int unit, const float m[16])
+{
+    (void)m;
+    if (unit < 0 || unit >= PICA_TEXMTX_UNITS) g.bad_state++;
+}
 
 PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int count, int* bad_stage)
 {
-    if (count > HOST_MAX_COMBINER_STAGES) {
-        g.bad_combiners++;
-        if (bad_stage) *bad_stage = HOST_MAX_COMBINER_STAGES;
-        return PLAT_COMBINER_TOO_MANY_STAGES;
-    }
-    for (int i = 0; i < count; i++) {
-        PlatCombMapping c = plat_combiner_classify(&stages[i].color);
-        PlatCombMapping a = plat_combiner_classify(&stages[i].alpha);
-        if (c.func == PLAT_COMB_UNSUPPORTED || a.func == PLAT_COMB_UNSUPPORTED) {
-            g.bad_combiners++;
-            if (bad_stage) *bad_stage = i;
-            return PLAT_COMBINER_UNSUPPORTED_STAGE;
-        }
-    }
-    g.combiner_stages = count;
+    /* Same lowering the 3DS backend programs the GPU from, so anything it cannot do shows up here. */
+    PicaProgram prog;
+    PlatCombinerResult r = plat_tev_lower(stages, count, &prog, bad_stage);
+    if (r != PLAT_COMBINER_OK) { g.bad_combiners++; return r; }
+    g.combiner_stages = prog.count;
+    if (prog.unclamped_requested) g.unclamped_combiners++;
     return PLAT_COMBINER_OK;
 }
 
@@ -192,6 +204,9 @@ void host_gfx_report(void)
     if (g.bad_destroys || g.failed_textures || g.failed_meshes)
         printf("[host gfx] resource problems: failed texture creates=%u, failed mesh creates=%u, bad destroys=%u\n",
                g.failed_textures, g.failed_meshes, g.bad_destroys);
+    if (g.bad_state || g.unclamped_combiners)
+        printf("[host gfx] state issues: invalid fog/lighting/texture-matrix arguments=%u, combiners that asked for "
+               "unclamped output (the 3DS always clamps)=%u\n", g.bad_state, g.unclamped_combiners);
     if (g.bad_textures || g.bad_combiners || g.converted_meshes || g.unsupported_prims || g.bad_indices)
         printf("[host gfx] issues: bad textures/units=%u, bad combiners=%u, quad/fan meshes converted=%u, "
                "unsupported primitives=%u, meshes with out-of-range indices=%u\n",

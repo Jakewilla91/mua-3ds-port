@@ -59,22 +59,24 @@ int plat_mesh_split(const uint16_t* tris, int index_count, int max_chunk_vertice
 /* ---- vertex repacking ----
  * The 3DS backend draws every mesh from one fixed vertex format so a single
  * attribute setup and shader serve them all. */
-#define PLAT_CANON_VERTEX_BYTES 24
+#define PLAT_CANON_VERTEX_BYTES 36
 typedef struct {
     float   pos[3];       /* offset 0 */
-    float   uv[2];        /* offset 12; hardware convention (v flipped from GX) */
-    uint8_t color[4];     /* offset 20, RGBA, 0..255 */
+    float   uv[2];        /* offset 12; texture coordinate set 0, GX convention (v = 0 at the top) */
+    float   uv1[2];       /* offset 20; set 1, same convention */
+    uint8_t color[4];     /* offset 28, RGBA, 0..255 */
+    int8_t  normal[4];    /* offset 32, unit normal * 127 in xyz, w = 0 */
 } PlatCanonVertex;        /* exactly PLAT_CANON_VERTEX_BYTES, no padding */
 
 /* Convert vertex_count vertices from `layout` into PlatCanonVertex.
  *
  *   position   required; 2 components get z = 0; 3 or 4 components use xyz.
- *   texcoord0  optional; missing -> (0, 0). The platform interface uses GX texture
- *              coordinates (v = 0 at the TOP of the image); the 3DS samples with v = 0 at
- *              the bottom, so v is flipped here: v' = 1 - v (u is unchanged). Works for
- *              out-of-range v too (wrap and clamp stay consistent). A missing second
- *              component reads as 0 before the flip. Any texture matrix would see the
- *              flipped v.
+ *   texcoord0/1 optional; missing -> (0, 0). Texture coordinates stay in the GX convention
+ *              (v = 0 at the TOP of the image): the 3DS wants v = 0 at the bottom, but that flip
+ *              happens in the vertex shader AFTER the texture matrix (so the matrix sees GX
+ *              coordinates). A missing second component reads as 0.
+ *   normal     optional; any component type/scale: the direction is normalized and stored as
+ *              signed bytes (x127). Missing, zero-length or non-finite -> (0, 0, 1).
  *   color0     optional; missing -> opaque white; 3 components get alpha 255.
  *
  * Component types: F32 as is; S16/S8/U8 are taken as raw integers, or scaled to
