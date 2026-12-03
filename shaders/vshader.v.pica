@@ -57,6 +57,10 @@
     dp4 outpos.z, projection[2], r1
     dp4 outpos.w, projection[3], r1
 
+    ; copy the UV sets to temporaries: an instruction cannot combine two input registers
+    mov r13, intex0
+    mov r14, intex1
+
     ; r2 = vertex color scaled to 0..1
     mul r2, colscale, inclr
 
@@ -228,9 +232,9 @@
     add outclr, r2, r12
 
     ; ---- texture unit 0
-    add r4, intex1, -intex0
+    add r4, r14, -r13
     mul r4, uvsel.xxxx, r4
-    add r4, intex0, r4
+    add r4, r13, r4
     mov r4.z, zero
     mov r4.w, ones
     dp4 r5.x, texmtx[0], r4
@@ -238,9 +242,9 @@
     add r5.y, ones, -r5
     mov outtc0, r5
     ; ---- texture unit 1
-    add r4, intex1, -intex0
+    add r4, r14, -r13
     mul r4, uvsel.yyyy, r4
-    add r4, intex0, r4
+    add r4, r13, r4
     mov r4.z, zero
     mov r4.w, ones
     dp4 r5.x, texmtx[2], r4
@@ -248,9 +252,9 @@
     add r5.y, ones, -r5
     mov outtc1, r5
     ; ---- texture unit 2
-    add r4, intex1, -intex0
+    add r4, r14, -r13
     mul r4, uvsel.zzzz, r4
-    add r4, intex0, r4
+    add r4, r13, r4
     mov r4.z, zero
     mov r4.w, ones
     dp4 r5.x, texmtx[4], r4
