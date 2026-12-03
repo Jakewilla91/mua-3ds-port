@@ -28,9 +28,11 @@ typedef struct PlatFile PlatFile;
 PlatFile* plat_file_open(const char* path);        /* from converted assets */
 size_t    plat_file_read(PlatFile* f, void* dst, size_t n);
 bool      plat_file_seek(PlatFile* f, size_t off);
-size_t    plat_file_size(PlatFile* f);
+size_t    plat_file_size(PlatFile* f);              /* PLAT_FILE_SIZE_ERROR (platform/fileutil.h) if unknown */
 void      plat_file_close(PlatFile* f);
 bool      plat_save_write(const char* slot, const void* data, size_t n);
+/* false if the slot is missing or its file is larger than cap (never a silent truncation);
+ * on success *out_n is the size read. See platform/fileutil.h. */
 bool      plat_save_read(const char* slot, void* dst, size_t cap, size_t* out_n);
 
 /* ---- Input ----

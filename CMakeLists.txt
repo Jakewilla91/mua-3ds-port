@@ -9,6 +9,7 @@ add_library(mua_common STATIC
     src/platform/common/combiner.c
     src/platform/common/tevlower.c
     src/platform/common/gfxfx.c
+    src/platform/common/fileutil.c
     src/platform/common/meshutil.c
     src/platform/common/audiocommon.c
     src/platform/common/texutil.c
@@ -51,6 +52,10 @@ add_test(NAME tevlower COMMAND test_tevlower)
 add_executable(test_gfxfx tests/test_gfxfx.c)
 target_link_libraries(test_gfxfx PRIVATE mua_common)
 add_test(NAME gfxfx COMMAND test_gfxfx)
+
+add_executable(test_fileutil tests/test_fileutil.c)
+target_link_libraries(test_fileutil PRIVATE mua_common)
+add_test(NAME fileutil COMMAND test_fileutil)
 
 add_executable(test_meshutil tests/test_meshutil.c)
 target_link_libraries(test_meshutil PRIVATE mua_common)

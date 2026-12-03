@@ -43,13 +43,20 @@ in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in 
 
 ## Known gaps
 
-- **Never run.** No emulator or hardware test yet. Download the `mua3ds-3dsx` artifact from a
-  CI run and try it in Azahar. Seen working in Azahar: startup, clear colors on both screens, the
-  test triangle (shader, mesh path, combiner, texture bind), and the vertex color attribute. The
-  projection rotation was fixed after the first run (see `shader_n3ds.c`). Still unverified:
-  re-check the rotation with a real perspective matrix, the viewport/scissor rotation, depth
-  convention, tiled texture layouts, and everything on real hardware.
-- **Drawing is implemented but unrun**: meshes (repacked to one canonical vertex format by `plat_mesh_repack`, unit-tested on the host), textures, clear, viewport and scissor. Still TODO in `gfx_n3ds.c`: stereo, lighting, fog, KONST combiner colors, texture matrices, render-to-texture, mipmaps, line/point primitives.
+- **Status record (the other docs point here).** CI compiles and links the whole 3DS build (`n3ds-compile`,
+  `n3ds-link`); the host build runs all tests under sanitizers. Nothing has run on real hardware.
+  - *Seen working in Azahar (reported by the project owner):* startup, clear colors on both screens, the test
+    triangle (shader, mesh path, combiner, texture bind), vertex colors, the depth/cull probe, the texture-format
+    grid, and audio (PCM beep, ADPCM, looping and streamed sounds, heard by ear, with `dspfirm.cdc` on the SD card).
+  - *Compiled in CI, never run anywhere:* per-vertex lighting, texture matrices, fog table, the lowered combiner
+    (registers, buffer, KONST constants, alpha operands), the 5-attribute vertex format and its shader, the resource
+    failure paths in `plat_init`, the SOC sockets. Probe: bottom-screen page 3 (press A twice).
+  - *Still unverified even in Azahar:* the projection rotation with a real perspective matrix, viewport/scissor
+    rotation, tiled layouts beyond the probe formats, and everything on real hardware (Azahar's NDSP and GPU are not
+    proof for a console).
+- **Not implemented in `gfx_n3ds.c`:** stereo, render-to-texture (`plat_gfx_copy_screen_to_texture` returns false),
+  mipmaps, line/point primitives. Combiner programs needing more than one live GX register, multiply-subtract, or
+  two unrelated constants in one stage are rejected with an error (see `docs/GFX_MAPPING.md`).
 - **Per-screen call order**: `begin_screen`, optional `clear`, then everything else. A clear after a draw/viewport call is ignored (see the comment above `activate_target`).
 - **Texture data contract**: `plat_gfx_texture_create` wants native 3DS layout: 8x8 tiles in Z-order, rows stored top first, RGBA8 bytes in A,B,G,R order. Use `plat_tex_tile_rgba8` (platform/texutil.h) for RGBA8 or the ETC1 encoder for compressed data. On Azahar the tile order and byte order were right and the first "stored upside down" guess was wrong, now fixed in both. ETC1 itself has not been looked at on screen yet (`etc1.py testpattern`). **UV convention:** the platform interface uses GX texture coordinates (v = 0 at the TOP of an image). The 3DS samples with v = 0 at the bottom, so `plat_mesh_repack` flips v (v' = 1 - v) when it builds the canonical vertex; a texture matrix would see the flipped v. Verified on Azahar for uncompressed RGBA8 and ETC1 (tile order, byte order, row order, in-block pixel order); real hardware is untested.
 - **Format probe** (bottom screen, press A to switch pages): a grid of the ten uncompressed formats from one test image, `tools/assetconv/gen_format_probe.py` documents what each cell should look like. All ten cells were checked in Azahar and matched, so the byte layouts in `pica_tile.py` are confirmed on that emulator; real hardware is still untested.

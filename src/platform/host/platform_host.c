@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 199309L   /* clock_gettime under -std=c11 */
 
 #include "platform/platform.h"
+#include "platform/fileutil.h"
 #include "host_gfx.h"
 #include "platform/netpad.h"
 #include "platform/netio.h"
@@ -69,14 +70,7 @@ PlatFile* plat_file_open(const char* path)
 }
 size_t plat_file_read(PlatFile* f, void* dst, size_t n) { return fread(dst, 1, n, f->fp); }
 bool   plat_file_seek(PlatFile* f, size_t off) { return fseek(f->fp, (long)off, SEEK_SET) == 0; }
-size_t plat_file_size(PlatFile* f)
-{
-    long cur = ftell(f->fp);
-    fseek(f->fp, 0, SEEK_END);
-    long end = ftell(f->fp);
-    fseek(f->fp, cur, SEEK_SET);
-    return (size_t)end;
-}
+size_t plat_file_size(PlatFile* f) { return plat_stdio_size(f->fp); }   /* PLAT_FILE_SIZE_ERROR on failure */
 void plat_file_close(PlatFile* f) { if (f) { fclose(f->fp); free(f); } }
 
 bool plat_save_write(const char* slot, const void* data, size_t n)
@@ -93,12 +87,7 @@ bool plat_save_read(const char* slot, void* dst, size_t cap, size_t* out_n)
 {
     char path[256];
     snprintf(path, sizeof path, "save_%s.bin", slot);
-    FILE* fp = fopen(path, "rb");
-    if (!fp) return false;
-    size_t r = fread(dst, 1, cap, fp);
-    fclose(fp);
-    if (out_n) *out_n = r;
-    return true;
+    return plat_stdio_read_all(path, dst, cap, out_n);     /* false when the save is larger than cap */
 }
 
 /* ---- Input: no devices; always idle ---- */

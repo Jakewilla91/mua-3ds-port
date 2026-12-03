@@ -10,7 +10,7 @@ Backends: `src/platform/host/audio_host.c` (PC, simulated clock) and
 |---|---|
 | Voice pool, stealing, handle checks, loop resolution, pan/volume math, sound and chunk validation | Written and unit-tested (host, sanitizers, mutation-checked) |
 | Host backend | Written and tested; enforces the 3DS limits (24 voices, chunk size) and reports misuse |
-| 3DS backend | **Never compiled against real libctru, never run.** Only syntax-checked against a stub header written from memory, which proves self-consistency and nothing else |
+| 3DS backend | Compiled and linked against real libctru in CI. PCM, ADPCM, looping and streamed playback heard working in Azahar (needs `dspfirm.cdc`); **not tested on hardware**. See `docs/BUILD.md` for the status record |
 | `.dsp` header layout, ADPCM loop conventions | From memory, not checked against real files |
 
 ## Concept mapping
