@@ -38,6 +38,7 @@ bool n3ds_shader_init(void)
     g_loc_mv   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "modelview");
     g_ready = g_loc_proj >= 0 && g_loc_mv >= 0;
     plat_log("shader: uniform locations projection=%d modelview=%d -> %s", g_loc_proj, g_loc_mv, g_ready ? "ok" : "FAILED");
+    if (!g_ready) n3ds_shader_exit();        /* free everything so a retry starts clean */
     return g_ready;
 }
 

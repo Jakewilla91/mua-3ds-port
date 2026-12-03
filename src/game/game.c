@@ -41,6 +41,7 @@ static const struct { const char* name; PlatTexFormat fmt; const uint8_t* data; 
 static PlatTexture g_fmt_tex[NUM_FMT_CELLS];
 static PlatMesh    g_fmt_mesh[NUM_FMT_CELLS];
 static PlatMesh    g_fmt_bg;
+static int         g_failed_resources;
 static int         g_page;      /* 0 = RGBA8 vs ETC1, 1 = format grid */
 
 
@@ -192,17 +193,32 @@ bool game_init(void)
     PlatCombinerResult cr = plat_gfx_set_combiner(&g_stage, 1, &bad);
     if (cr != PLAT_COMBINER_OK) {
         plat_log("game_init: set_combiner failed, result %d at stage %d", (int)cr, bad);
+        game_shutdown();                 /* free what was created; the caller reports and exits */
         return false;
     }
 
-    if (g_mesh == PLAT_MESH_NONE || g_mesh_far == PLAT_MESH_NONE || g_mesh_back == PLAT_MESH_NONE ||
-        g_mesh_quad == PLAT_MESH_NONE || g_mesh_quad_etc1 == PLAT_MESH_NONE ||
-        g_tex == PLAT_TEXTURE_NONE || g_tex_pos == PLAT_TEXTURE_NONE || g_tex_etc1 == PLAT_TEXTURE_NONE) {
-        plat_log("game_init: mesh or texture creation failed");
-        return false;
+    /* A resource that failed to create is a NONE handle: bind/draw skip it, destroy ignores it.
+     * So the probe keeps running with whatever did get created (the missing pieces are
+     * simply not drawn) and the failure is shown, not fatal. */
+    PlatMesh    meshes[]   = { g_mesh, g_mesh_far, g_mesh_back, g_mesh_quad, g_mesh_quad_etc1, g_fmt_bg };
+    PlatTexture textures[] = { g_tex, g_tex_pos, g_tex_etc1 };
+    g_failed_resources = 0;
+    for (size_t i = 0; i < sizeof meshes / sizeof *meshes; i++)     if (meshes[i] == PLAT_MESH_NONE) g_failed_resources++;
+    for (size_t i = 0; i < sizeof textures / sizeof *textures; i++) if (textures[i] == PLAT_TEXTURE_NONE) g_failed_resources++;
+    for (int i = 0; i < NUM_FMT_CELLS; i++)
+        if (g_fmt_mesh[i] == PLAT_MESH_NONE || g_fmt_tex[i] == PLAT_TEXTURE_NONE) g_failed_resources++;
+    if (g_failed_resources) {
+        PlatGfxStats st;
+        plat_gfx_get_stats(&st);
+        plat_log("game_init: %d resource(s) failed to create, running degraded "
+                 "(textures %u/%u, meshes %u/%u, linear free %u, vram free %u)",
+                 g_failed_resources, st.textures_live, st.texture_slots, st.meshes_live, st.mesh_slots,
+                 (unsigned)st.linear_free, (unsigned)st.vram_free);
     }
     return true;
 }
+
+int game_failed_resources(void) { return g_failed_resources; }
 
 void game_update(float dt)
 {
@@ -226,7 +242,7 @@ void game_update(float dt)
 void game_render(void)
 {
     plat_gfx_begin_screen(SCREEN_TOP);
-    plat_gfx_clear(0x202030FFu + g_remote_tint);
+    plat_gfx_clear((g_failed_resources ? 0x402030FFu : 0x202030FFu) + g_remote_tint);   /* reddish when degraded */
     static const float ident[16] = { 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1 };
     plat_gfx_set_modelview(ident);
     plat_gfx_set_projection(ident);
@@ -270,5 +286,9 @@ void game_shutdown(void)
     for (int i = 0; i < NUM_FMT_CELLS; i++) {
         plat_gfx_mesh_destroy(g_fmt_mesh[i]);
         plat_gfx_texture_destroy(g_fmt_tex[i]);
+        g_fmt_mesh[i] = PLAT_MESH_NONE;
+        g_fmt_tex[i]  = PLAT_TEXTURE_NONE;
     }
+    g_mesh = g_mesh_far = g_mesh_back = g_mesh_quad = g_mesh_quad_etc1 = g_fmt_bg = PLAT_MESH_NONE;
+    g_tex = g_tex_pos = g_tex_etc1 = PLAT_TEXTURE_NONE;
 }

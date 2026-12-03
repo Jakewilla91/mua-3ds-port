@@ -176,8 +176,22 @@ void plat_gfx_set_stereo(float separation)
 #define MAX_TEXTURES 256
 #define MAX_MESHES   512
 
+/* Linear heap kept free for everything that is not a mesh or texture (audio buffers, network
+ * sockets, the command buffer's growth, libctru itself). A mesh or texture that would eat into
+ * this is refused (NONE) so the caller can degrade, instead of the next unrelated allocation
+ * failing somewhere nobody checks. The size is a guess, not measured on hardware. */
+#define LINEAR_RESERVE (512u * 1024u)
+
 typedef struct { bool used; C3D_Tex tex; } TexSlot;
 static TexSlot g_tex[MAX_TEXTURES];
+static unsigned g_failed_creates;
+
+static bool linear_room_for(size_t bytes)
+{
+    size_t free_now = (size_t)linearSpaceFree();
+    return free_now >= bytes && free_now - bytes >= LINEAR_RESERVE;
+}
+
 
 /* `data` must already be in the native 3DS layout for `fmt` (8x8 Morton-tiled,
  * as written by tools/assetconv), exactly w*h*bits-per-pixel/8 bytes (not checked:
@@ -188,10 +202,23 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
 {
     if (!data || !is_pow2(w) || !is_pow2(h) || w < 8 || h < 8 || w > 1024 || h > 1024)
         return PLAT_TEXTURE_NONE;
+    /* Upper bound of the texture's size (RGBA8, 4 bytes/pixel; the real size is smaller or equal). */
+    if (!linear_room_for((size_t)w * (size_t)h * 4u)) {
+        g_failed_creates++;
+        plat_log("gfx: texture %dx%d refused, linear heap low (free %u, reserve %u)",
+                 w, h, (unsigned)linearSpaceFree(), (unsigned)LINEAR_RESERVE);
+        return PLAT_TEXTURE_NONE;
+    }
     for (int i = 0; i < MAX_TEXTURES; i++) {
         if (g_tex[i].used) continue;
         C3D_Tex* t = &g_tex[i].tex;
-        if (!C3D_TexInit(t, (u16)w, (u16)h, map_tex_format(fmt))) return PLAT_TEXTURE_NONE;
+        if (!C3D_TexInit(t, (u16)w, (u16)h, map_tex_format(fmt))) {
+            g_failed_creates++;
+            plat_log("gfx: C3D_TexInit %dx%d failed (linear free %u, vram free %u)",
+                     w, h, (unsigned)linearSpaceFree(), (unsigned)vramSpaceFree());
+            memset(t, 0, sizeof *t);
+            return PLAT_TEXTURE_NONE;
+        }
         C3D_TexLoadImage(t, data, GPU_TEXFACE_2D, 0);
         if (sampler) {
             C3D_TexSetFilter(t, map_filter(sampler->mag_filter), map_filter(sampler->min_filter));
@@ -200,6 +227,8 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
         g_tex[i].used = true;
         return (PlatTexture)(i + 1);
     }
+    g_failed_creates++;
+    plat_log("gfx: texture table full (%d slots)", MAX_TEXTURES);
     return PLAT_TEXTURE_NONE;
 }
 
@@ -221,6 +250,18 @@ typedef struct {
     C3D_BufInfo buf;
 } MeshSlot;
 static MeshSlot g_mesh[MAX_MESHES];
+
+void plat_gfx_get_stats(PlatGfxStats* out)
+{
+    memset(out, 0, sizeof *out);
+    for (int i = 0; i < MAX_TEXTURES; i++) if (g_tex[i].used) out->textures_live++;
+    for (int i = 0; i < MAX_MESHES; i++)   if (g_mesh[i].used) out->meshes_live++;
+    out->texture_slots  = MAX_TEXTURES;
+    out->mesh_slots     = MAX_MESHES;
+    out->linear_free    = (uint32_t)linearSpaceFree();
+    out->vram_free      = (uint32_t)vramSpaceFree();
+    out->failed_creates = g_failed_creates;
+}
 static C3D_AttrInfo g_attr;
 static bool g_attr_ready;
 
@@ -250,7 +291,13 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
 
     int slot = -1;
     for (int i = 0; i < MAX_MESHES; i++) if (!g_mesh[i].used) { slot = i; break; }
-    if (slot < 0) return PLAT_MESH_NONE;
+    if (slot < 0) { g_failed_creates++; plat_log("gfx: mesh table full (%d slots)", MAX_MESHES); return PLAT_MESH_NONE; }
+    if (!linear_room_for((size_t)vertex_count * PLAT_CANON_VERTEX_BYTES + (size_t)cap * sizeof(uint16_t))) {
+        g_failed_creates++;
+        plat_log("gfx: mesh (%d vertices) refused, linear heap low (free %u, reserve %u)",
+                 vertex_count, (unsigned)linearSpaceFree(), (unsigned)LINEAR_RESERVE);
+        return PLAT_MESH_NONE;
+    }
 
     uint16_t* tris = (uint16_t*)malloc((size_t)cap * sizeof(uint16_t));
     if (!tris) return PLAT_MESH_NONE;
@@ -267,6 +314,8 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
         if (vbo) linearFree(vbo);
         if (ibo) linearFree(ibo);
         free(tris);
+        g_failed_creates++;
+        plat_log("gfx: mesh allocation failed (%d vertices, linear free %u)", vertex_count, (unsigned)linearSpaceFree());
         return PLAT_MESH_NONE;
     }
     memcpy(ibo, tris, ibytes);

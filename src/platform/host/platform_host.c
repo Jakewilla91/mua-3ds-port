@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 199309L   /* clock_gettime under -std=c11 */
 
 #include "platform/platform.h"
+#include "host_gfx.h"
 #include "platform/netpad.h"
 #include "platform/netio.h"
 #include <stdio.h>
@@ -19,7 +20,6 @@
 static unsigned g_frame;
 
 bool plat_init(void) { g_frame = 0; printf("[host] init\n"); return true; }
-void host_gfx_report(void);   /* gfx_host.c */
 void host_audio_report(void); /* audio_host.c */
 
 void plat_shutdown(void)

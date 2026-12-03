@@ -59,6 +59,13 @@ target_include_directories(test_audio_smoke PRIVATE src/platform/host src/game)
 target_link_libraries(test_audio_smoke PRIVATE mua_common)
 add_test(NAME audio_smoke COMMAND test_audio_smoke)
 
+add_executable(test_resources tests/test_resources.c src/game/game.c src/game/audio_smoke.c
+    src/platform/host/platform_host.c src/platform/host/gfx_host.c src/platform/host/audio_host.c
+    src/platform/host/netio_host.c)
+target_include_directories(test_resources PRIVATE src/platform/host src/game)
+target_link_libraries(test_resources PRIVATE mua_common)
+add_test(NAME resources COMMAND test_resources)
+
 add_executable(test_netpad tests/test_netpad.c src/platform/host/netio_host.c)
 target_link_libraries(test_netpad PRIVATE mua_common)
 add_test(NAME netpad COMMAND test_netpad)

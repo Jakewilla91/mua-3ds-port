@@ -43,10 +43,32 @@ void plat_log(const char* fmt, ...)
 
 /* Without this, a failed start just exits and the emulator silently returns to its
  * game list. Tear down the GPU, bring up a text console, show the message, wait. */
+/* Which parts of the graphics stack are up, so teardown (normal, failed init, plat_fatal)
+ * only undoes what exists and never runs twice. */
+static bool g_gfx_up, g_c3d_up, g_ndsp_up, g_romfs_up;
+
+static void delete_targets(void)
+{
+    if (g_top)    { C3D_RenderTargetDelete(g_top);    g_top = NULL; }
+    if (g_bottom) { C3D_RenderTargetDelete(g_bottom); g_bottom = NULL; }
+}
+
+/* Tears down the GPU side (render targets, citro3d). gfx itself stays up so a text console
+ * can still be shown by plat_fatal. */
+static void gpu_down(void)
+{
+    n3ds_shader_exit();
+    delete_targets();
+    if (g_c3d_up) { C3D_Fini(); g_c3d_up = false; }
+}
+
+/* Without this, a failed start just exits and the emulator silently returns to its
+ * game list. Tear down the GPU, bring up a text console, show the message, wait. */
 void plat_fatal(const char* msg)
 {
     plat_log("FATAL: %s", msg);
-    C3D_Fini();
+    if (!g_gfx_up) { gfxInitDefault(); g_gfx_up = true; }   /* init failed before gfx came up */
+    gpu_down();
     consoleInit(GFX_TOP, NULL);
     printf("MUA 3DS: startup failed\n\n%s\n\nPress START to exit.\n", msg);
     while (aptMainLoop()) {
@@ -60,13 +82,43 @@ void plat_fatal(const char* msg)
     exit(1);
 }
 
+/* A render target is RGBA8 colour + a depth buffer in VRAM. If the 24-bit depth buffer
+ * does not fit, retry with 16-bit depth (less precision, logged) instead of giving up.
+ * Returns NULL only when even that fails. */
+static C3D_RenderTarget* create_target(const char* name, int w, int h)
+{
+    C3D_RenderTarget* t = C3D_RenderTargetCreate(w, h, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    if (t) return t;
+    plat_log("plat_init: %s target %dx%d with 24-bit depth failed (vram free %u), trying 16-bit depth",
+             name, w, h, (unsigned)vramSpaceFree());
+    t = C3D_RenderTargetCreate(w, h, GPU_RB_RGBA8, GPU_RB_DEPTH16);
+    if (!t) plat_log("plat_init: %s target %dx%d with 16-bit depth failed too (vram free %u)",
+                     name, w, h, (unsigned)vramSpaceFree());
+    return t;
+}
+
+/* Returns false (with a log line saying which step) instead of crashing; everything that
+ * was brought up is torn down again, except gfx, which plat_fatal needs for its message. */
 bool plat_init(void)
 {
     plat_log("plat_init: start");
     gfxInitDefault();
-    C3D_Init(C3D_DEFAULT_CMDBUF_SIZE);
-    g_top    = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    g_bottom = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    g_gfx_up = true;
+    plat_log("plat_init: memory at start: linear free %u, vram free %u",
+             (unsigned)linearSpaceFree(), (unsigned)vramSpaceFree());
+
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+        plat_log("plat_init: C3D_Init failed (command buffer %u bytes, linear free %u)",
+                 (unsigned)C3D_DEFAULT_CMDBUF_SIZE, (unsigned)linearSpaceFree());
+        return false;
+    }
+    g_c3d_up = true;
+
+    g_top = create_target("top", 240, 400);
+    if (!g_top) { gpu_down(); return false; }
+    g_bottom = create_target("bottom", 240, 320);
+    if (!g_bottom) { gpu_down(); return false; }
+
     /* The render targets are RGBA8, but gfxInitDefault leaves the displayed framebuffers
      * as 3-byte BGR8. The transfer must convert RGBA8 -> RGB8, otherwise 4-byte pixels
      * land in a 3-byte framebuffer and the screens show red/green/blue stripes. */
@@ -76,20 +128,28 @@ bool plat_init(void)
         GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
     C3D_RenderTargetSetOutput(g_top,    GFX_TOP,    GFX_LEFT,  display_flags);
     C3D_RenderTargetSetOutput(g_bottom, GFX_BOTTOM, GFX_LEFT,  display_flags);
-    plat_log("plat_init: gfx and citro3d up");
-    plat_log("plat_init: romfsInit -> %08lX", (unsigned long)romfsInit());
+    plat_log("plat_init: gfx and citro3d up (vram free %u)", (unsigned)vramSpaceFree());
+
+    /* Shader before anything optional: without it nothing can be drawn. */
+    n3ds_gfx_init();
+    if (!n3ds_shader_init()) { gpu_down(); return false; }
+
+    {   /* romfs holds the converted assets; the probe does not need it, the real game will. */
+        Result r = romfsInit();
+        g_romfs_up = R_SUCCEEDED(r);
+        plat_log("plat_init: romfsInit -> %08lX (%s)", (unsigned long)r, g_romfs_up ? "ok" : "no romfs, asset loads will fail");
+    }
     /* [F] fails without dspfirm.cdc on the SD card; the game then runs silent. */
     {
         Result r = ndspInit();
-        plat_log("plat_init: ndspInit -> %08lX (%s)", (unsigned long)r, R_SUCCEEDED(r) ? "audio on" : "audio off");
-        n3ds_audio_set_available(R_SUCCEEDED(r));
-        if (R_SUCCEEDED(r)) ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+        g_ndsp_up = R_SUCCEEDED(r);
+        plat_log("plat_init: ndspInit -> %08lX (%s)", (unsigned long)r, g_ndsp_up ? "audio on" : "audio off");
+        n3ds_audio_set_available(g_ndsp_up);
+        if (g_ndsp_up) ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     }
     APT_CheckNew3DS(&g_is_new3ds);
     if (g_is_new3ds) osSetSpeedupEnable(true);   /* 804 MHz */
-    n3ds_gfx_init();
-    if (!n3ds_shader_init()) plat_fatal("vertex shader failed to load (see log)");
-    plat_log("plat_init: done");
+    plat_log("plat_init: done (linear free %u, vram free %u)", (unsigned)linearSpaceFree(), (unsigned)vramSpaceFree());
     /* TODO: vertex attribute layout, TEV/combiner defaults. */
     return true;
 }
@@ -98,11 +158,10 @@ void plat_shutdown(void)
 {
     plat_netpad_stop();
     plat_netio_shutdown();
-    n3ds_shader_exit();
-    ndspExit();
-    romfsExit();
-    C3D_Fini();
-    gfxExit();
+    if (g_ndsp_up) { ndspExit(); g_ndsp_up = false; }
+    if (g_romfs_up) { romfsExit(); g_romfs_up = false; }
+    gpu_down();
+    if (g_gfx_up) { gfxExit(); g_gfx_up = false; }
 }
 
 bool plat_frame_begin(void)

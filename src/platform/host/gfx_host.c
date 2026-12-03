@@ -6,6 +6,7 @@
 
 #include "platform/platform.h"
 #include "platform/meshutil.h"
+#include "host_gfx.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,13 +14,41 @@
 #define HOST_MAX_COMBINER_STAGES 6
 #define HOST_MAX_TEX_UNITS       3
 #define HOST_MAX_TEX_SIZE        1024
+#define HOST_MAX_TEXTURES        256      /* same slot counts as the 3DS backend */
+#define HOST_MAX_MESHES          512
 
 static struct {
     unsigned draws, textures_live, meshes_live, state_sets;
     unsigned bad_textures, bad_combiners, converted_meshes, unsupported_prims, bad_indices;
-    uint32_t next_handle;
+    unsigned bad_destroys;                 /* destroy of NONE-valid but unused / out-of-range handle */
+    unsigned failed_textures, failed_meshes;
+    unsigned fail_tex_in, fail_mesh_in;    /* fault injection: fail the Nth next creation (1 = next) */
+    bool     tex_used[HOST_MAX_TEXTURES];
+    bool     mesh_used[HOST_MAX_MESHES];
     int      combiner_stages;
 } g;
+
+void host_gfx_reset(void) { memset(&g, 0, sizeof g); }
+void host_gfx_fail_texture_in(unsigned n) { g.fail_tex_in = n; }
+void host_gfx_fail_mesh_in(unsigned n)    { g.fail_mesh_in = n; }
+
+/* True when this creation call should fail (injected). Counts down per call. */
+static bool inject(unsigned* in)
+{
+    if (!*in) return false;
+    return --*in == 0;
+}
+
+void plat_gfx_get_stats(PlatGfxStats* out)
+{
+    out->textures_live = g.textures_live;
+    out->meshes_live   = g.meshes_live;
+    out->texture_slots = HOST_MAX_TEXTURES;
+    out->mesh_slots    = HOST_MAX_MESHES;
+    out->linear_free   = 0;     /* the host has no memory model */
+    out->vram_free     = 0;
+    out->failed_creates = g.failed_textures + g.failed_meshes;
+}
 
 static bool is_pow2(int v) { return v > 0 && (v & (v - 1)) == 0; }
 
@@ -43,15 +72,31 @@ void plat_gfx_set_stereo(float separation) { (void)separation; }
 PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
                                     PlatTexFormat fmt, const PlatSampler* sampler)
 {
-    (void)data; (void)fmt; (void)sampler;
-    if (!is_pow2(w) || !is_pow2(h) || w > HOST_MAX_TEX_SIZE || h > HOST_MAX_TEX_SIZE) {
-        fprintf(stderr, "[host gfx] texture %dx%d violates 3DS limits (pow2, <=%d)\n", w, h, HOST_MAX_TEX_SIZE);
+    (void)fmt; (void)sampler;
+    /* The 3DS backend rejects these (returns NONE); the host does too, and counts it so
+     * a decompiled caller that relies on them shows up in the report. */
+    if (!data || !is_pow2(w) || !is_pow2(h) || w < 8 || h < 8 || w > HOST_MAX_TEX_SIZE || h > HOST_MAX_TEX_SIZE) {
+        fprintf(stderr, "[host gfx] texture %dx%d violates 3DS limits (pow2, 8..%d)\n", w, h, HOST_MAX_TEX_SIZE);
         g.bad_textures++;
+        return PLAT_TEXTURE_NONE;
     }
-    g.textures_live++;
-    return ++g.next_handle;
+    if (inject(&g.fail_tex_in)) { g.failed_textures++; return PLAT_TEXTURE_NONE; }
+    for (int i = 0; i < HOST_MAX_TEXTURES; i++) {
+        if (g.tex_used[i]) continue;
+        g.tex_used[i] = true;
+        g.textures_live++;
+        return (PlatTexture)(i + 1);
+    }
+    g.failed_textures++;
+    return PLAT_TEXTURE_NONE;
 }
-void plat_gfx_texture_destroy(PlatTexture t) { if (t != PLAT_TEXTURE_NONE && g.textures_live) g.textures_live--; }
+void plat_gfx_texture_destroy(PlatTexture t)
+{
+    if (t == PLAT_TEXTURE_NONE) return;                       /* destroying NONE is always fine */
+    if (t > HOST_MAX_TEXTURES || !g.tex_used[t - 1]) { g.bad_destroys++; return; }
+    g.tex_used[t - 1] = false;
+    g.textures_live--;
+}
 bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h)
 { (void)dst;(void)x;(void)y;(void)w;(void)h; return true; }
 
@@ -60,7 +105,8 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
                               const uint16_t* indices, int index_count,
                               PlatPrimitive prim)
 {
-    (void)vertices; (void)layout;
+    (void)layout;
+    if (!vertices || vertex_count <= 0 || vertex_count > 65535) { g.failed_meshes++; return PLAT_MESH_NONE; }
     int n = indices ? index_count : vertex_count;
 
     /* Indices must point at real vertices; a bad one means a decompilation bug. */
@@ -79,10 +125,23 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
             free(tmp);
         }
     }
-    g.meshes_live++;
-    return ++g.next_handle;
+    if (inject(&g.fail_mesh_in)) { g.failed_meshes++; return PLAT_MESH_NONE; }
+    for (int i = 0; i < HOST_MAX_MESHES; i++) {
+        if (g.mesh_used[i]) continue;
+        g.mesh_used[i] = true;
+        g.meshes_live++;
+        return (PlatMesh)(i + 1);
+    }
+    g.failed_meshes++;
+    return PLAT_MESH_NONE;
 }
-void plat_gfx_mesh_destroy(PlatMesh m) { if (m != PLAT_MESH_NONE && g.meshes_live) g.meshes_live--; }
+void plat_gfx_mesh_destroy(PlatMesh m)
+{
+    if (m == PLAT_MESH_NONE) return;
+    if (m > HOST_MAX_MESHES || !g.mesh_used[m - 1]) { g.bad_destroys++; return; }
+    g.mesh_used[m - 1] = false;
+    g.meshes_live--;
+}
 
 void plat_gfx_default_render_state(PlatRenderState* o)
 {
@@ -130,6 +189,9 @@ void host_gfx_report(void)
 {
     printf("[host gfx] draws=%u live textures=%u meshes=%u state-sets=%u\n",
            g.draws, g.textures_live, g.meshes_live, g.state_sets);
+    if (g.bad_destroys || g.failed_textures || g.failed_meshes)
+        printf("[host gfx] resource problems: failed texture creates=%u, failed mesh creates=%u, bad destroys=%u\n",
+               g.failed_textures, g.failed_meshes, g.bad_destroys);
     if (g.bad_textures || g.bad_combiners || g.converted_meshes || g.unsupported_prims || g.bad_indices)
         printf("[host gfx] issues: bad textures/units=%u, bad combiners=%u, quad/fan meshes converted=%u, "
                "unsupported primitives=%u, meshes with out-of-range indices=%u\n",

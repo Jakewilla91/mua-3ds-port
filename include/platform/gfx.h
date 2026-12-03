@@ -31,6 +31,21 @@ typedef struct {
 
 void plat_gfx_get_caps(PlatGfxCaps* out);
 
+/* Resource usage, for budgeting and for logging when something fails. Zero in a
+ * memory field means "this backend cannot tell". Creation never aborts: a failed
+ * plat_gfx_texture_create / plat_gfx_mesh_create returns the NONE handle, leaves nothing
+ * allocated and leaves the backend usable; destroying NONE is a no-op, and drawing or
+ * binding NONE draws nothing. Callers decide what a missing resource means. */
+typedef struct {
+    unsigned textures_live, meshes_live;
+    unsigned texture_slots, mesh_slots;     /* hard limits */
+    uint32_t linear_free;                   /* bytes of linear heap left (3DS) */
+    uint32_t vram_free;                     /* bytes of VRAM left (3DS) */
+    unsigned failed_creates;                /* creations refused since start */
+} PlatGfxStats;
+
+void plat_gfx_get_stats(PlatGfxStats* out);
+
 /* ------------------------------------------------------------------ */
 /* Frame / screens                                                     */
 /* ------------------------------------------------------------------ */
