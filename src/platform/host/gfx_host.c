@@ -8,6 +8,7 @@
 #include "platform/meshutil.h"
 #include "host_gfx.h"
 #include "platform/tevlower.h"
+#include "platform/tevpass.h"
 #include "platform/gfxfx.h"
 #include <math.h>
 #include <stdio.h>
@@ -30,9 +31,19 @@ static struct {
     bool     tex_used[HOST_MAX_TEXTURES];
     bool     mesh_used[HOST_MAX_MESHES];
     int      combiner_stages;
+    unsigned multipass_programs, multipass_draws, failed_pass_draws, pass_errors, fail_pass_in;
 } g;
+static PassPlan g_plan;                 /* the installed program; count 0 = none yet */
+static bool     g_plan_set;
 
-void host_gfx_reset(void) { memset(&g, 0, sizeof g); }
+void host_gfx_reset(void) { memset(&g, 0, sizeof g); memset(&g_plan, 0, sizeof g_plan); g_plan_set = false; }
+void host_gfx_fail_pass_in(unsigned n)    { g.fail_pass_in = n; }
+void host_gfx_pass_stats(unsigned* multipass_draws, unsigned* failed_draws, unsigned* errors)
+{
+    if (multipass_draws) *multipass_draws = g.multipass_draws;
+    if (failed_draws)    *failed_draws = g.failed_pass_draws;
+    if (errors)          *errors = g.pass_errors;
+}
 void host_gfx_fail_texture_in(unsigned n) { g.fail_tex_in = n; }
 void host_gfx_fail_mesh_in(unsigned n)    { g.fail_mesh_in = n; }
 
@@ -183,19 +194,61 @@ void plat_gfx_set_texture_matrix(int unit, const float m[16])
 
 PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int count, int* bad_stage)
 {
-    /* Same lowering the 3DS backend programs the GPU from, so anything it cannot do shows up here. */
-    PicaProgram prog;
-    PlatCombinerResult r = plat_tev_lower(stages, count, &prog, bad_stage);
-    if (r != PLAT_COMBINER_OK) { g.bad_combiners++; return r; }
-    g.combiner_stages = prog.count;
-    if (prog.unclamped_requested) g.unclamped_combiners++;
+    /* Same planner the 3DS backend programs the GPU from, so anything it cannot do shows up here. */
+    PassPlan plan;
+    PlatCombinerResult r = plat_tev_plan(stages, count, &plan, bad_stage);
+    if (r != PLAT_COMBINER_OK) { g.bad_combiners++; return r; }       /* the previous program stays installed */
+    g_plan = plan;
+    g_plan_set = true;
+    g.combiner_stages = 0;
+    for (int k = 0; k < plan.count; k++) if (plan.pass[k].prog.count > g.combiner_stages) g.combiner_stages = plan.pass[k].prog.count;
+    if (plan.count > 1) g.multipass_programs++;
+    if (plan.unclamped_requested) g.unclamped_combiners++;
     return PLAT_COMBINER_OK;
+}
+
+int plat_gfx_combiner_passes(void) { return g_plan_set ? g_plan.count : 0; }
+
+/* The headless executor: draws nothing, but checks the sequencing the real backends rely on. */
+typedef struct { bool written[2]; int cur_target; } HostRun;
+
+static bool host_pass_begin(void* ctx, int pass, int target, int read_target, const PassProgram* p)
+{
+    HostRun* h = (HostRun*)ctx;
+    (void)pass;
+    if (target >= 0 && inject(&g.fail_pass_in)) return false;                      /* offscreen target unavailable */
+    if (read_target >= 0 && !h->written[read_target]) g.pass_errors++;             /* read before it was drawn */
+    if (read_target >= 0 && read_target == target) g.pass_errors++;
+    bool screen_unit = false;
+    for (int u = 0; u < PICA_MAX_UNITS; u++) if (p->unit_game[u] == PASS_UNIT_SCREEN) screen_unit = (u == 0);
+    if (screen_unit != (read_target >= 0)) g.pass_errors++;                        /* SCREEN is unit 0 iff a target is read */
+    if (target >= 0) h->written[target] = false;
+    h->cur_target = target;
+    return true;
+}
+static void host_pass_draw(void* ctx, int pass) { (void)ctx; (void)pass; }
+static void host_pass_end(void* ctx, int pass)
+{
+    HostRun* h = (HostRun*)ctx;
+    (void)pass;
+    if (h->cur_target >= 0) h->written[h->cur_target] = true;
 }
 
 void plat_gfx_bind_texture(int unit, PlatTexture t, const PlatSampler* s)
 { (void)t; (void)s; if (unit >= HOST_MAX_TEX_UNITS) g.bad_textures++; }
 
-void plat_gfx_draw(PlatMesh m) { (void)m; g.draws++; }
+void plat_gfx_draw(PlatMesh m)
+{
+    (void)m;
+    g.draws++;
+    if (g_plan_set && g_plan.count > 1) {
+        static const PassOps ops = { host_pass_begin, host_pass_draw, host_pass_end };
+        HostRun run;
+        memset(&run, 0, sizeof run);
+        g.multipass_draws++;
+        if (!plat_pass_run(&g_plan, &ops, &run)) g.failed_pass_draws++;
+    }
+}
 
 void host_gfx_report(void)
 {
@@ -204,6 +257,9 @@ void host_gfx_report(void)
     if (g.bad_destroys || g.failed_textures || g.failed_meshes)
         printf("[host gfx] resource problems: failed texture creates=%u, failed mesh creates=%u, bad destroys=%u\n",
                g.failed_textures, g.failed_meshes, g.bad_destroys);
+    if (g.multipass_programs || g.multipass_draws)
+        printf("[host gfx] multipass: programs=%u draws=%u, draws without an offscreen target=%u, sequencing errors=%u\n",
+               g.multipass_programs, g.multipass_draws, g.failed_pass_draws, g.pass_errors);
     if (g.bad_state || g.unclamped_combiners)
         printf("[host gfx] state issues: invalid fog/lighting/texture-matrix arguments=%u, combiners that asked for "
                "unclamped output (the 3DS always clamps)=%u\n", g.bad_state, g.unclamped_combiners);

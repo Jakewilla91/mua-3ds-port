@@ -21,7 +21,8 @@ static shaderProgram_s g_prog;
 static int            g_loc_proj = -1;
 static int            g_loc_mv   = -1;
 static int            g_loc_texmtx = -1, g_loc_uvsel = -1, g_loc_lamb = -1, g_loc_lmat = -1,
-                      g_loc_lmode = -1, g_loc_lpos = -1, g_loc_lcol = -1, g_loc_latt = -1;
+                      g_loc_lmode = -1, g_loc_lpos = -1, g_loc_lcol = -1, g_loc_latt = -1,
+                      g_loc_scrpar = -1, g_loc_scrflag = -1;
 static bool           g_ready;
 
 bool n3ds_shader_init(void)
@@ -46,7 +47,9 @@ bool n3ds_shader_init(void)
     g_loc_lpos   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lpos");
     g_loc_lcol   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "lcol");
     g_loc_latt   = shaderInstanceGetUniformLocation(g_prog.vertexShader, "latt");
-    g_ready = g_loc_proj >= 0 && g_loc_mv >= 0 && g_loc_texmtx >= 0 && g_loc_uvsel >= 0 && g_loc_lamb >= 0 &&
+    g_loc_scrpar  = shaderInstanceGetUniformLocation(g_prog.vertexShader, "scrpar");
+    g_loc_scrflag = shaderInstanceGetUniformLocation(g_prog.vertexShader, "scrflag");
+    g_ready = g_loc_scrpar >= 0 && g_loc_scrflag >= 0 && g_loc_proj >= 0 && g_loc_mv >= 0 && g_loc_texmtx >= 0 && g_loc_uvsel >= 0 && g_loc_lamb >= 0 &&
               g_loc_lmat >= 0 && g_loc_lmode >= 0 && g_loc_lpos >= 0 && g_loc_lcol >= 0 && g_loc_latt >= 0;
     plat_log("shader: uniform locations projection=%d modelview=%d texmtx=%d uvsel=%d lamb=%d lmat=%d lmode=%d lpos=%d lcol=%d latt=%d -> %s",
              g_loc_proj, g_loc_mv, g_loc_texmtx, g_loc_uvsel, g_loc_lamb, g_loc_lmat, g_loc_lmode, g_loc_lpos,
@@ -57,6 +60,7 @@ bool n3ds_shader_init(void)
     PlatLightState ls; memset(&ls, 0, sizeof ls);
     PlatLightUniforms lu; plat_light_pack(&ls, &lu);
     n3ds_shader_set_lighting(&lu);
+    n3ds_shader_set_screen(NULL);
     PlatTexUniforms tu; memset(&tu, 0, sizeof tu);
     for (int unit = 0; unit < PICA_TEXMTX_UNITS; unit++) {
         plat_texmtx_row(NULL, 0, tu.row[2 * unit]);
@@ -122,4 +126,16 @@ void n3ds_shader_set_texture(const PlatTexUniforms* u)
     for (int i = 0; i < PICA_TEXMTX_UNITS * 2; i++)
         C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_texmtx + i, u->row[i][0], u->row[i][1], u->row[i][2], u->row[i][3]);
     C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_uvsel, u->uvsel[0], u->uvsel[1], u->uvsel[2], 0.0f);
+}
+
+void n3ds_shader_set_screen(const float par[4])
+{
+    if (!g_ready) return;
+    if (par) {
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_scrpar,  par[0], par[1], par[2], par[3]);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_scrflag, 1.0f, 0.0f, 0.0f, 0.0f);
+    } else {
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_scrpar,  0.0f, 0.0f, 0.0f, 0.0f);
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, g_loc_scrflag, 0.0f, 0.0f, 0.0f, 0.0f);
+    }
 }

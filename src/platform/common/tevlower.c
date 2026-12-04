@@ -297,10 +297,17 @@ PlatCombinerResult plat_tev_lower(const PlatCombinerStage* stages, int count,
 
         /* texture unit and UV set (only when something reads the texture) */
         int unit = s->tex_unit;
-        bool uses_tex = false;
+        bool uses_tex = false, uses_screen = false;
         for (int ch = 0; ch < 2; ch++) {
             PlatTevInput in[4]; inputs_of(ch ? &s->alpha : &s->color, in);
-            for (int i = 0; i < 4; i++) if (in[i] == PLAT_TEV_TEXTURE) uses_tex = true;
+            for (int i = 0; i < 4; i++) {
+                if (in[i] == PLAT_TEV_TEXTURE) uses_tex = true;
+                if (in[i] == PLAT_TEV_SCREEN) uses_screen = true;
+            }
+        }
+        if (uses_screen) {          /* the previous pass is sampled through unit 0 */
+            if (P.uv_set[0] >= 0 && P.uv_set[0] != PICA_UV_SCREEN) return fail(out, bad_stage, k, PLAT_COMBINER_UNSUPPORTED_STAGE);
+            P.uv_set[0] = PICA_UV_SCREEN;
         }
         if (uses_tex) {
             if (unit >= PICA_MAX_UNITS || s->texcoord >= PICA_UV_SETS) return fail(out, bad_stage, k, PLAT_COMBINER_UNSUPPORTED_STAGE);
@@ -326,9 +333,11 @@ PlatCombinerResult plat_tev_lower(const PlatCombinerStage* stages, int count,
                                : mk_const(q8(s->konst_color[0]), q8(s->konst_color[1]), q8(s->konst_color[2]));
                         break;
                     case PLAT_TEV_RASTER:
+                    case PLAT_TEV_SCREEN:
                     case PLAT_TEV_TEXTURE:
                         memset(r, 0, sizeof *r);
-                        r->src.src = in[i] == PLAT_TEV_RASTER ? PICA_SRC_PRIMARY : (uint8_t)(PICA_SRC_TEX0 + unit);
+                        r->src.src = in[i] == PLAT_TEV_RASTER ? PICA_SRC_PRIMARY
+                                   : in[i] == PLAT_TEV_SCREEN ? PICA_SRC_TEX0 : (uint8_t)(PICA_SRC_TEX0 + unit);
                         r->src.comp = (!ch && g) ? PICA_COMP_ALPHA : PICA_COMP_NATIVE;
                         break;
                     default:
@@ -444,6 +453,15 @@ static float clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); 
 void plat_tev_eval_gx(const PlatCombinerStage* stages, int count,
                       const float tex[PICA_MAX_UNITS][4], const float raster[4], float out[4])
 {
+    float t8[TEV_GAME_UNITS][4] = { { 0 } }, zero[4] = { 0, 0, 0, 0 };
+    memcpy(t8, tex, sizeof(float) * 4 * PICA_MAX_UNITS);
+    plat_tev_eval_gx_ex(stages, count, t8, raster, zero, out);
+}
+
+void plat_tev_eval_gx_ex(const PlatCombinerStage* stages, int count,
+                         const float tex[TEV_GAME_UNITS][4], const float raster[4], const float screen[4],
+                         float out[4])
+{
     float reg[4][4] = { { 0 } };
     for (int k = 0; k < count; k++) {
         const PlatCombinerStage* s = &stages[k];
@@ -462,7 +480,8 @@ void plat_tev_eval_gx(const PlatCombinerStage* stages, int count,
                     case PLAT_TEV_HALF: rgba[0] = rgba[1] = rgba[2] = rgba[3] = 0.5f; break;
                     case PLAT_TEV_KONST: memcpy(rgba, s->konst_color, sizeof rgba); break;
                     case PLAT_TEV_RASTER: memcpy(rgba, raster, sizeof rgba); break;
-                    case PLAT_TEV_TEXTURE: memcpy(rgba, tex[s->tex_unit < PICA_MAX_UNITS ? s->tex_unit : 0], sizeof rgba); break;
+                    case PLAT_TEV_TEXTURE: memcpy(rgba, tex[s->tex_unit < TEV_GAME_UNITS ? s->tex_unit : 0], sizeof rgba); break;
+                    case PLAT_TEV_SCREEN:  memcpy(rgba, screen, sizeof rgba); break;
                     default: { int r = reg_of(in[i]); if (r >= 0) memcpy(rgba, reg[r], sizeof rgba); }
                 }
                 for (int j = 0; j < nc; j++) v[i][j] = (ch || use_a) ? rgba[3] : rgba[j];

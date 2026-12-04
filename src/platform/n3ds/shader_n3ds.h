@@ -16,4 +16,8 @@ void n3ds_shader_set_projection(const float m[16]);
 void n3ds_shader_set_lighting(const PlatLightUniforms* u);
 void n3ds_shader_set_texture(const PlatTexUniforms* u);
 
+/* Multipass: par = { x scale, y scale, x offset, y offset } of the clip->texture mapping, or NULL for off
+ * (texture unit 0 then behaves normally). See the shader header and platform/tevpass.h. */
+void n3ds_shader_set_screen(const float par[4]);
+
 #endif

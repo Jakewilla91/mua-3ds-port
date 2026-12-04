@@ -12,6 +12,10 @@
 ;   uvsel                         x,y,z = UV set (0 or 1) sampled by unit 0,1,2
 ;   lamb, lmat, lmode             ambient rgb; material register rgba; (vertex-material, register-material, lighting-on)
 ;   lpos[8], lcol[8], latt[8]     per light: position/direction + w, premultiplied color, attenuation k0 k1 k2
+;   scrpar, scrflag               multipass: when scrflag.x = 1, texture unit 0 samples the PREVIOUS PASS at the
+;                                 fragment's own position. The coordinate is projective, (x', y', w) with
+;                                 x' = clip.x * scrpar.x + clip.w * scrpar.z, y' = clip.y * scrpar.y + clip.w * scrpar.w,
+;                                 so that unit 0 (in projection mode) divides by w per pixel (include/platform/tevpass.h)
 ; Disabled lights have a finite unit direction and zero color (plat_light_pack), so nothing
 ; here divides by zero.
 ; Not modelled: spot cones, specular, projective texgen, non-uniform scale in the modelview
@@ -21,6 +25,7 @@
 .fvec texmtx[6]
 .fvec lpos[8], lcol[8], latt[8]
 .fvec uvsel, lamb, lmat, lmode
+.fvec scrpar, scrflag
 
 .constf consts(0.0, 1.0, 0.0, 0.0)
 .constf colscale(0.00392156862, 0.00392156862, 0.00392156862, 0.00392156862)
@@ -30,6 +35,7 @@
 
 .out outpos position
 .out outtc0 texcoord0
+.out outtc0w texcoord0w.x
 .out outtc1 texcoord1
 .out outtc2 texcoord2
 .out outclr color
@@ -52,10 +58,12 @@
     dp4 r1.w, modelview[3], r0
 
     ; outpos = projection * r1
-    dp4 outpos.x, projection[0], r1
-    dp4 outpos.y, projection[1], r1
-    dp4 outpos.z, projection[2], r1
-    dp4 outpos.w, projection[3], r1
+    ; (kept in r15 as well: the screen-space texture coordinate below needs the clip position)
+    dp4 r15.x, projection[0], r1
+    dp4 r15.y, projection[1], r1
+    dp4 r15.z, projection[2], r1
+    dp4 r15.w, projection[3], r1
+    mov outpos, r15
 
     ; copy the UV sets to temporaries: an instruction cannot combine two input registers
     mov r13, intex0
@@ -240,7 +248,19 @@
     dp4 r5.x, texmtx[0], r4
     dp4 r5.y, texmtx[1], r4
     add r5.y, ones, -r5
+    ; multipass: screen-space coordinates of this vertex, blended in by scrflag.x
+    mul r6.x, scrpar.xxxx, r15.xxxx
+    mul r7.x, scrpar.zzzz, r15.wwww
+    add r6.x, r6, r7
+    mul r6.y, scrpar.yyyy, r15.yyyy
+    mul r7.y, scrpar.wwww, r15.wwww
+    add r6.y, r6, r7
+    add r6, r6, -r5
+    mul r6, scrflag.xxxx, r6
+    add r5, r5, r6
     mov outtc0, r5
+    mul r7.x, scrflag.xxxx, r15.wwww
+    mov outtc0w.x, r7
     ; ---- texture unit 1
     add r4, r14, -r13
     mul r4, uvsel.yyyy, r4

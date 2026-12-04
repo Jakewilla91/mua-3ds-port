@@ -218,7 +218,9 @@ typedef enum {
     PLAT_TEV_PREV,             /* previous stage output */
     PLAT_TEV_REG0, PLAT_TEV_REG1, PLAT_TEV_REG2,
     PLAT_TEV_TEXTURE,          /* texture sample for this stage's tex unit */
-    PLAT_TEV_RASTER            /* interpolated vertex/lit color */
+    PLAT_TEV_RASTER,           /* interpolated vertex/lit color */
+    PLAT_TEV_SCREEN            /* multipass planner only (platform/tevpass.h): the previous pass's result at this
+                                * pixel. Game code never passes it; plat_gfx_set_combiner rejects it. */
 } PlatTevInput;
 
 typedef enum { PLAT_TEV_ADD, PLAT_TEV_SUBTRACT } PlatTevOp;
@@ -255,6 +257,11 @@ typedef enum {
  * express a stage return an error so the game layer can substitute a
  * simpler setup instead of rendering garbage. */
 PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int count, int* bad_stage);
+
+/* A program that does not fit one PICA pass (more than 6 stages, more live registers or texture units than
+ * the hardware has) is split into several passes that each redraw the mesh into an offscreen target; see
+ * platform/tevpass.h. Number of passes of the installed program: 1 = ordinary, >1 = multipass, 0 = none yet. */
+int plat_gfx_combiner_passes(void);
 
 /* Texture bound to each unit for the next draw. */
 void plat_gfx_bind_texture(int unit, PlatTexture t, const PlatSampler* sampler_override);

@@ -58,6 +58,7 @@ static void delete_targets(void)
  * can still be shown by plat_fatal. */
 static void gpu_down(void)
 {
+    n3ds_gfx_exit();
     n3ds_shader_exit();
     delete_targets();
     if (g_c3d_up) { C3D_Fini(); g_c3d_up = false; }

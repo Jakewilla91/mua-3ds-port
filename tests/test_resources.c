@@ -146,6 +146,50 @@ static void test_game_init_exhausted_tables(void)
     game_shutdown();
 }
 
+static PlatCombinerStage chain_stage(void)
+{
+    PlatCombinerStage st;
+    memset(&st, 0, sizeof st);
+    PlatTevChannel c = { PLAT_TEV_ZERO, PLAT_TEV_TEXTURE, PLAT_TEV_PREV, PLAT_TEV_ZERO };
+    c.op = PLAT_TEV_ADD; c.bias = PLAT_TEV_BIAS_0; c.scale = PLAT_TEV_SCALE_1; c.clamp = true;
+    st.color = c; st.alpha = c;
+    return st;
+}
+
+static void test_multipass_backend(void)
+{
+    host_gfx_reset();
+    PlatCombinerStage st[9];
+    for (int i = 0; i < 9; i++) st[i] = chain_stage();
+    int bad = -1;
+    CHECK(plat_gfx_combiner_passes() == 0);
+    CHECK(plat_gfx_set_combiner(st, 9, &bad) == PLAT_COMBINER_OK);     /* 9 stages: two passes */
+    CHECK(plat_gfx_combiner_passes() == 2);
+    PlatMesh m = mk_mesh();
+    unsigned multi, failed, errors;
+    plat_gfx_draw(m); plat_gfx_draw(m);
+    host_gfx_pass_stats(&multi, &failed, &errors);
+    CHECK(multi == 2 && failed == 0 && errors == 0);
+
+    host_gfx_fail_pass_in(1);                                          /* the offscreen target is not available */
+    plat_gfx_draw(m);
+    host_gfx_pass_stats(&multi, &failed, &errors);
+    CHECK(multi == 3 && failed == 1 && errors == 0);
+    plat_gfx_draw(m);                                                  /* and the next draw is fine again */
+    host_gfx_pass_stats(&multi, &failed, &errors);
+    CHECK(failed == 1 && errors == 0);
+
+    CHECK(plat_gfx_set_combiner(st, 3, &bad) == PLAT_COMBINER_OK && plat_gfx_combiner_passes() == 1);
+    plat_gfx_draw(m);
+    host_gfx_pass_stats(&multi, &failed, &errors);
+    CHECK(multi == 4);                                                 /* single pass draws are not counted again */
+
+    st[0].color.out_reg = 9;                                           /* a rejected program keeps the old one */
+    CHECK(plat_gfx_set_combiner(st, 9, &bad) == PLAT_COMBINER_UNSUPPORTED_STAGE && bad == 0);
+    CHECK(plat_gfx_combiner_passes() == 1);
+    plat_gfx_mesh_destroy(m);
+}
+
 static void test_probe_sphere_winding(void)
 {
     CHECK(gfx_probe_sphere_bad_triangles() == 0);   /* back-face culling must keep the outside */
@@ -154,6 +198,7 @@ static void test_probe_sphere_winding(void)
 int main(void)
 {
     test_probe_sphere_winding();
+    test_multipass_backend();
     test_injected_failure_is_clean();
     test_exhaustion_and_reuse();
     test_bad_arguments();

@@ -8,6 +8,7 @@ enable_testing()
 add_library(mua_common STATIC
     src/platform/common/combiner.c
     src/platform/common/tevlower.c
+    src/platform/common/tevpass.c
     src/platform/common/gfxfx.c
     src/platform/common/fileutil.c
     src/platform/common/meshutil.c
@@ -48,6 +49,10 @@ add_test(NAME combiner COMMAND test_combiner)
 add_executable(test_tevlower tests/test_tevlower.c)
 target_link_libraries(test_tevlower PRIVATE mua_common)
 add_test(NAME tevlower COMMAND test_tevlower)
+
+add_executable(test_tevpass tests/test_tevpass.c)
+target_link_libraries(test_tevpass PRIVATE mua_common)
+add_test(NAME tevpass COMMAND test_tevpass)
 
 add_executable(test_gfxfx tests/test_gfxfx.c)
 target_link_libraries(test_gfxfx PRIVATE mua_common)

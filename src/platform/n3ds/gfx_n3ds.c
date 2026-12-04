@@ -7,7 +7,8 @@
  * Also: combiner programs lowered by platform/tevlower.c (registers via the PICA buffer,
  * KONST/ZERO/ONE/HALF via the stage constant), per-vertex lighting and texture matrices in
  * the vertex shader, fog through a depth-indexed lookup table (platform/gfxfx.c).
- * Still TODO: stereo, render-to-texture. UNVERIFIED on a running system: viewport/scissor rotation,
+ * Multipass: combiner programs that do not fit one pass are split by platform/tevpass.c; this file runs the
+ * passes (offscreen targets, per-pass state). Still TODO: stereo, copy-screen-to-texture. UNVERIFIED on a running system: viewport/scissor rotation,
  * the projection rotation in shader_n3ds.c, texture data size/layout. */
 
 #include "platform/platform.h"
@@ -17,6 +18,7 @@
 #include <string.h>
 #include "platform/meshutil.h"
 #include "platform/tevlower.h"
+#include "platform/tevpass.h"
 #include "platform/gfxfx.h"
 #include "shader_n3ds.h"
 #include "gfx_n3ds.h"
@@ -118,6 +120,8 @@ void plat_gfx_get_caps(PlatGfxCaps* out)
  * begin_screen, [clear], then everything else. A clear after the target has
  * been bound (by a draw or viewport call) is ignored. */
 static C3D_RenderTarget* g_pending;
+static C3D_RenderTarget* g_active;      /* the screen target bound by activate_target */
+static int               g_vp[4];       /* the viewport as handed to C3D_SetViewport: x, y, w, h in framebuffer pixels */
 
 /* Depth convention. The platform interface keeps GX semantics so ported game code
  * needs no changes: depth 0 = near, 1 = far, LEQUAL passes, cleared to far.
@@ -137,6 +141,8 @@ static void activate_target(void)
 {
     if (!g_pending) return;
     C3D_FrameDrawOn(g_pending);
+    g_active = g_pending;
+    g_vp[0] = 0; g_vp[1] = 0; g_vp[2] = 240; g_vp[3] = (g_pending == g_top) ? 400 : 320;   /* FrameDrawOn's default */
     g_pending = NULL;
 }
 
@@ -158,6 +164,7 @@ void plat_gfx_set_viewport(int x, int y, int w, int h)
     /* Framebuffers are rotated 90 degrees: landscape (x, y, w, h) becomes (y, x, h, w).
      * UNVERIFIED: the origin/direction of y. */
     C3D_SetViewport((u32)y, (u32)x, (u32)h, (u32)w);
+    g_vp[0] = y; g_vp[1] = x; g_vp[2] = h; g_vp[3] = w;
 }
 
 void plat_gfx_set_scissor(bool enable, int x, int y, int w, int h)
@@ -360,7 +367,10 @@ void plat_gfx_default_render_state(PlatRenderState* o)
     o->write_r = o->write_g = o->write_b = o->write_a = true;
 }
 
-void plat_gfx_set_render_state(const PlatRenderState* rs)
+static PlatRenderState g_rs;            /* what the game last asked for (multipass re-applies it) */
+static bool            g_rs_set;
+
+static void apply_render_state(const PlatRenderState* rs)
 {
     u32 mask = 0;
     if (rs->write_r) mask |= GPU_WRITE_RED;
@@ -384,6 +394,13 @@ void plat_gfx_set_render_state(const PlatRenderState* rs)
     } else {
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     }
+}
+
+void plat_gfx_set_render_state(const PlatRenderState* rs)
+{
+    g_rs = *rs;
+    g_rs_set = true;
+    apply_render_state(rs);
 }
 
 /* ---------------- fog, lighting, texture matrices ---------------- */
@@ -523,16 +540,13 @@ static GPU_TEVSCALE map_scale(int s)
     return s == 4 ? GPU_TEVSCALE_4 : (s == 2 ? GPU_TEVSCALE_2 : GPU_TEVSCALE_1);
 }
 
-PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int count, int* bad_stage)
+/* Program the combiner stages, the buffer and the UV set selection for one lowered pass. */
+static void program_pica(const PicaProgram* prog_in)
 {
-    /* Lower first: a failure leaves hardware state untouched. */
-    PicaProgram prog;
-    PlatCombinerResult r = plat_tev_lower(stages, count, &prog, bad_stage);
-    if (r != PLAT_COMBINER_OK) return r;
-
+    const PicaProgram* prog = prog_in;
     u32 buf_rgb = 0, buf_a = 0;
-    for (int i = 0; i < prog.count; i++) {
-        const PicaStage* ps = &prog.st[i];
+    for (int i = 0; i < prog->count; i++) {
+        const PicaStage* ps = &prog->st[i];
         C3D_TexEnv* env = C3D_GetTexEnv(i);
         C3D_TexEnvInit(env);
         C3D_TexEnvSrc(env, C3D_RGB,   map_src(ps->rgb.op[0].src), map_src(ps->rgb.op[1].src), map_src(ps->rgb.op[2].src));
@@ -551,7 +565,7 @@ PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int co
         }
     }
     /* Stages past the program may hold an older combiner: reset to previous-stage passthrough. */
-    for (int i = prog.count; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
+    for (int i = prog->count; i < 6; i++) C3D_TexEnvInit(C3D_GetTexEnv(i));
 
     /* The buffer: which of stages 0..3 copy their output into it (rgb and alpha separately).
      * It starts at zero, like an unwritten GX register. */
@@ -559,26 +573,211 @@ PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int co
     C3D_TexEnvBufUpdate(C3D_RGB,   GPU_TEV_BUFFER_WRITE_CONFIG(buf_rgb & 1, (buf_rgb >> 1) & 1, (buf_rgb >> 2) & 1, (buf_rgb >> 3) & 1));
     C3D_TexEnvBufUpdate(C3D_Alpha, GPU_TEV_BUFFER_WRITE_CONFIG(buf_a & 1,   (buf_a >> 1) & 1,   (buf_a >> 2) & 1,   (buf_a >> 3) & 1));
 
-    /* which UV set each texture unit samples */
+    /* which UV set each texture unit samples (the previous-pass unit ignores it: the shader's screen mode takes over) */
     texu_init();
-    for (int u = 0; u < PICA_MAX_UNITS; u++) g_texu.uvsel[u] = prog.uv_set[u] == 1 ? 1.0f : 0.0f;
+    for (int u = 0; u < PICA_MAX_UNITS; u++) g_texu.uvsel[u] = prog->uv_set[u] == 1 ? 1.0f : 0.0f;
     n3ds_shader_set_texture(&g_texu);
+}
+
+/* ---------------- multipass ---------------- */
+
+/* The installed program. One pass with the identity unit mapping (what every program was before multipass
+ * existed) is programmed once and drawn directly; anything else goes through plat_pass_run at draw time. */
+static PassPlan g_plan;
+static bool     g_plan_set;
+static bool     g_plan_direct = true;
+
+/* Offscreen targets. A texture that is sampled needs power-of-two sides, so they are 256x512, enough for
+ * both screens' framebuffers (240x400 and 240x320, which are rotated); the viewport selects the part used.
+ * Two are enough: pass k writes k & 1 and reads (k - 1) & 1. Created on first use; they live until
+ * n3ds_gfx_exit (C3D_RenderTargetDelete must not run inside a frame). */
+#define PASS_TEX_W 256
+#define PASS_TEX_H 512
+/* UNVERIFIED: texture row = framebuffer row (v grows with window y). Set to 1 if the previous pass shows up
+ * upside down. */
+#define N3DS_PASS_FLIP_V 0
+
+typedef struct { C3D_Tex tex; C3D_RenderTarget* rt; bool tex_ok; } PassTarget;
+static PassTarget g_pt[2];
+static bool g_pt_ready, g_pt_failed;
+static bool g_pass_warned;
+
+static void pass_target_free(PassTarget* t)
+{
+    if (t->rt) { C3D_RenderTargetDelete(t->rt); t->rt = NULL; }
+    if (t->tex_ok) { C3D_TexDelete(&t->tex); t->tex_ok = false; }
+}
+
+static bool pass_targets_ensure(void)
+{
+    if (g_pt_ready) return true;
+    if (g_pt_failed) return false;
+    for (int i = 0; i < 2; i++) {
+        PassTarget* t = &g_pt[i];
+        if (!C3D_TexInitVRAM(&t->tex, PASS_TEX_W, PASS_TEX_H, GPU_RGBA8)) {
+            plat_log("gfx: multipass target %d: C3D_TexInitVRAM failed (vram free %u)", i, (unsigned)vramSpaceFree());
+            g_pt_failed = true; g_failed_creates++;
+            return false;
+        }
+        t->tex_ok = true;
+        /* the previous pass is read per pixel, projectively (texture unit 0 only), nearest, no wrap */
+        C3D_TexSetFilter(&t->tex, GPU_NEAREST, GPU_NEAREST);
+        C3D_TexSetWrap(&t->tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        t->tex.param = (t->tex.param & ~GPU_TEXTURE_MODE(7)) | GPU_TEXTURE_MODE(GPU_TEX_PROJECTION);
+        t->rt = C3D_RenderTargetCreateFromTex(&t->tex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH24_STENCIL8);
+        if (!t->rt) t->rt = C3D_RenderTargetCreateFromTex(&t->tex, GPU_TEXFACE_2D, 0, GPU_RB_DEPTH16);
+        if (!t->rt) {
+            plat_log("gfx: multipass target %d: render target creation failed (vram free %u)", i, (unsigned)vramSpaceFree());
+            g_pt_failed = true; g_failed_creates++;
+            return false;       /* what was created stays until n3ds_gfx_exit: deleting a target here could be mid-frame */
+        }
+    }
+    g_pt_ready = true;
+    plat_log("gfx: multipass targets ready (2 x %dx%d, vram free %u)", PASS_TEX_W, PASS_TEX_H, (unsigned)vramSpaceFree());
+    return true;
+}
+
+void n3ds_gfx_exit(void)
+{
+    for (int i = 0; i < 2; i++) pass_target_free(&g_pt[i]);
+    g_pt_ready = false;
+}
+
+/* What an intermediate pass uses of the game's render state: its own depth test inside the draw (so the
+ * target keeps the nearest fragment like the screen will), no blending, no alpha test, every channel written. */
+static PlatRenderState pass_state(const PlatRenderState* rs)
+{
+    PlatRenderState o = *rs;
+    o.blend_enable = false;
+    o.alpha_test = false;
+    o.write_r = o.write_g = o.write_b = o.write_a = true;
+    if (rs->depth_test && (rs->depth_func == PLAT_CMP_LESS || rs->depth_func == PLAT_CMP_LEQUAL)) {
+        o.depth_func = PLAT_CMP_LEQUAL; o.depth_write = true;
+    } else {
+        o.depth_test = false; o.depth_write = false;      /* painter's order, like the screen pass */
+    }
+    return o;
+}
+
+static PlatTexture g_bound[TEV_GAME_UNITS];         /* what the game bound to each GAME unit */
+
+static void bind_hw_unit(int hw, int game)
+{
+    PlatTexture t = (game >= 0 && game < TEV_GAME_UNITS) ? g_bound[game] : PLAT_TEXTURE_NONE;
+    if (t == PLAT_TEXTURE_NONE || t > MAX_TEXTURES || !g_tex[t - 1].used) C3D_TexBind(hw, NULL);
+    else C3D_TexBind(hw, &g_tex[t - 1].tex);
+}
+
+static MeshSlot* g_run_mesh;
+static bool      g_run_dirty;       /* an intermediate pass switched the framebuffer */
+
+static bool op_begin(void* ctx, int pass, int target, int read_target, const PassProgram* p)
+{
+    (void)ctx; (void)pass;
+    if ((target >= 0 || read_target >= 0) && !pass_targets_ensure()) return false;
+    if (!g_rs_set) { plat_gfx_default_render_state(&g_rs); g_rs_set = true; }
+
+    program_pica(&p->prog);
+    for (int h = 0; h < PICA_MAX_UNITS; h++) {
+        int g = p->unit_game[h];
+        if (g == PASS_UNIT_SCREEN && read_target >= 0) C3D_TexBind(h, &g_pt[read_target].tex);
+        else bind_hw_unit(h, g >= 0 ? g : -1);
+    }
+    if (read_target >= 0) {
+        float sx = 0.5f * (float)g_vp[2] / PASS_TEX_W, ox = ((float)g_vp[0] + 0.5f * (float)g_vp[2]) / PASS_TEX_W;
+        float sy = 0.5f * (float)g_vp[3] / PASS_TEX_H, oy = ((float)g_vp[1] + 0.5f * (float)g_vp[3]) / PASS_TEX_H;
+#if N3DS_PASS_FLIP_V
+        sy = -sy; oy = 1.0f - oy;
+#endif
+        float par[4] = { sx, sy, ox, oy };
+        n3ds_shader_set_screen(par);
+    } else {
+        n3ds_shader_set_screen(NULL);
+    }
+
+    if (target >= 0) {
+        C3D_RenderTargetClear(g_pt[target].rt, C3D_CLEAR_ALL, 0x00000000, N3DS_DEPTH_FAR_CLEAR);
+        C3D_FrameDrawOn(g_pt[target].rt);
+        C3D_SetViewport((u32)g_vp[0], (u32)g_vp[1], (u32)g_vp[2], (u32)g_vp[3]);
+        PlatRenderState ps = pass_state(&g_rs);
+        apply_render_state(&ps);
+        C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);     /* fog belongs to the last pass only */
+        g_fog_dirty = true;
+        g_run_dirty = true;
+    } else {
+        if (g_run_dirty) {
+            C3D_FrameDrawOn(g_active);
+            C3D_SetViewport((u32)g_vp[0], (u32)g_vp[1], (u32)g_vp[2], (u32)g_vp[3]);
+            g_run_dirty = false;
+        }
+        apply_render_state(&g_rs);
+        fog_apply();
+    }
+    return true;
+}
+
+static void op_draw(void* ctx, int pass)
+{
+    (void)ctx; (void)pass;
+    C3D_SetAttrInfo(&g_attr);
+    C3D_SetBufInfo(&g_run_mesh->buf);
+    C3D_DrawElements(GPU_TRIANGLES, g_run_mesh->index_count, C3D_UNSIGNED_SHORT, g_run_mesh->ibo);
+}
+
+static void op_end(void* ctx, int pass) { (void)ctx; (void)pass; }
+
+/* Put back what the next ordinary draw expects: the screen target, the game's bindings and state. */
+static void multipass_restore(void)
+{
+    if (g_run_dirty) {
+        C3D_FrameDrawOn(g_active);
+        C3D_SetViewport((u32)g_vp[0], (u32)g_vp[1], (u32)g_vp[2], (u32)g_vp[3]);
+        g_run_dirty = false;
+        apply_render_state(&g_rs);
+        g_fog_dirty = true;
+    }
+    for (int u = 0; u < PICA_MAX_UNITS; u++) bind_hw_unit(u, u);
+    n3ds_shader_set_screen(NULL);
+}
+
+PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int count, int* bad_stage)
+{
+    /* Plan (and lower) first: a failure leaves hardware state untouched. */
+    PassPlan plan;
+    PlatCombinerResult r = plat_tev_plan(stages, count, &plan, bad_stage);
+    if (r != PLAT_COMBINER_OK) return r;
+    if (plan.count > 1 && !pass_targets_ensure()) {      /* no offscreen targets: let the caller pick a simpler combiner */
+        if (bad_stage) *bad_stage = 0;
+        return PLAT_COMBINER_UNSUPPORTED_STAGE;
+    }
+    bool identity = plan.count == 1;
+    for (int u = 0; identity && u < PICA_MAX_UNITS; u++)
+        identity = plan.pass[0].unit_game[u] == (plan.pass[0].prog.uv_set[u] >= 0 ? u : PASS_UNIT_NONE);
+    g_plan = plan;
+    g_plan_set = true;
+    g_plan_direct = identity;
+    g_pass_warned = false;
+    if (identity) program_pica(&plan.pass[0].prog);
     return PLAT_COMBINER_OK;
 }
 
+int plat_gfx_combiner_passes(void) { return g_plan_set ? g_plan.count : 0; }
+
 void plat_gfx_bind_texture(int unit, PlatTexture t, const PlatSampler* sampler_override)
 {
-    if (unit < 0 || unit > 2) return;
-    if (t == PLAT_TEXTURE_NONE || t > MAX_TEXTURES || !g_tex[t - 1].used) {
-        C3D_TexBind(unit, NULL);
-        return;
-    }
-    C3D_Tex* tex = &g_tex[t - 1].tex;
-    if (sampler_override) {      /* note: changes the texture's own sampler state */
+    if (unit < 0 || unit >= TEV_GAME_UNITS) return;
+    bool valid = !(t == PLAT_TEXTURE_NONE || t > MAX_TEXTURES || !g_tex[t - 1].used);
+    g_bound[unit] = valid ? t : PLAT_TEXTURE_NONE;
+    if (valid && sampler_override) {      /* note: changes the texture's own sampler state */
+        C3D_Tex* tex = &g_tex[t - 1].tex;
         C3D_TexSetFilter(tex, map_filter(sampler_override->mag_filter), map_filter(sampler_override->min_filter));
         C3D_TexSetWrap(tex, map_wrap(sampler_override->wrap_s), map_wrap(sampler_override->wrap_t));
     }
-    C3D_TexBind(unit, tex);
+    /* Units 0..2 are bound right away; a program with a non-identity or multipass mapping rebinds per pass. */
+    if (unit < PICA_MAX_UNITS) {
+        if (valid) C3D_TexBind(unit, &g_tex[t - 1].tex);
+        else C3D_TexBind(unit, NULL);
+    }
 }
 
 void plat_gfx_draw(PlatMesh h)
@@ -587,6 +786,17 @@ void plat_gfx_draw(PlatMesh h)
     activate_target();
     attr_setup();
     MeshSlot* m = &g_mesh[h - 1];
+    if (g_plan_set && !g_plan_direct) {
+        static const PassOps ops = { op_begin, op_draw, op_end };
+        g_run_mesh = m;
+        g_run_dirty = false;
+        if (!plat_pass_run(&g_plan, &ops, NULL) && !g_pass_warned) {
+            g_pass_warned = true;
+            plat_log("gfx: multipass draw skipped, no offscreen target");
+        }
+        multipass_restore();
+        return;
+    }
     fog_apply();
     C3D_SetAttrInfo(&g_attr);
     C3D_SetBufInfo(&m->buf);

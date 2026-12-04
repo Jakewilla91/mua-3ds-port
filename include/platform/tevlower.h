@@ -12,6 +12,8 @@
  *     alpha have separate out_regs, and rgb and alpha of a register are separate values.
  *   - the final color is PREV after the last stage.
  *   - PlatTevChannel.alpha_mask picks the alpha component for color-channel inputs.
+ *   - PLAT_TEV_SCREEN (planner-made programs only) reads the previous pass's pixel. It uses texture
+ *     unit 0 of the PICA, so such a program may not sample a game texture through unit 0.
  *
  * What the PICA side is (model, see docs/GFX_MAPPING.md for the sources of each point):
  *   - up to 6 stages. Each stage: per channel 3 operands, one function, a scale of 1/2/4,
@@ -31,6 +33,7 @@
 #define PICA_MAX_STAGES 6
 #define PICA_MAX_UNITS  3
 #define PICA_UV_SETS    2        /* texture coordinate sets in the canonical vertex */
+#define PICA_UV_SCREEN  2        /* uv_set value of a unit that samples the previous pass at the pixel's own position */
 
 typedef enum {
     PICA_SRC_CONST = 0, PICA_SRC_PRIMARY, PICA_SRC_TEX0, PICA_SRC_TEX1, PICA_SRC_TEX2,
@@ -75,6 +78,11 @@ PlatCombinerResult plat_tev_lower(const PlatCombinerStage* stages, int count,
  * same color as the GX program. tex[unit] and raster are RGBA. */
 void plat_tev_eval_gx(const PlatCombinerStage* stages, int count,
                       const float tex[PICA_MAX_UNITS][4], const float raster[4], float out[4]);
+/* Same with up to 8 game texture units (GX has 8) and a SCREEN value (zeros for a first pass). */
+#define TEV_GAME_UNITS 8
+void plat_tev_eval_gx_ex(const PlatCombinerStage* stages, int count,
+                         const float tex[TEV_GAME_UNITS][4], const float raster[4], const float screen[4],
+                         float out[4]);
 void plat_pica_eval(const PicaProgram* p, const float tex[PICA_MAX_UNITS][4],
                     const float primary[4], float out[4]);
 
