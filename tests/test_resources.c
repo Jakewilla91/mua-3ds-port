@@ -190,6 +190,21 @@ static void test_multipass_backend(void)
     plat_gfx_mesh_destroy(m);
 }
 
+static void test_multipass_probe_page(void)
+{
+    host_gfx_reset();
+    CHECK(gfx_probe_init());
+    gfx_probe_render_multipass(0.0f);
+    gfx_probe_render_multipass(1.0f);
+    unsigned multi, failed, errors;
+    host_gfx_pass_stats(&multi, &failed, &errors);
+    CHECK(gfx_probe_rejected_combiners() == 0);            /* every program of the page is accepted */
+    printf("multipass probe page: multipass draws=%u failed=%u sequencing errors=%u\n", multi, failed, errors);
+    CHECK(multi == 2 * 5 && failed == 0 && errors == 0);   /* 5 multipass cells per render: chain, register, 4 textures, 2 spheres */
+    CHECK(gfx_probe_failed_resources() == 0);
+    gfx_probe_shutdown();
+}
+
 static void test_probe_sphere_winding(void)
 {
     CHECK(gfx_probe_sphere_bad_triangles() == 0);   /* back-face culling must keep the outside */
@@ -199,6 +214,7 @@ int main(void)
 {
     test_probe_sphere_winding();
     test_multipass_backend();
+    test_multipass_probe_page();
     test_injected_failure_is_clean();
     test_exhaustion_and_reuse();
     test_bad_arguments();

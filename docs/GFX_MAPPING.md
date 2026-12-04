@@ -74,13 +74,48 @@ with 128 values followed by 128 differences, `C3D_FogGasMode(GPU_FOG, GPU_PLAIN_
   written early, use it; a final copy stage is appended when needed (and counts against the 6 stages).
 - `alpha_mask` lets color inputs read alpha (TEXA, RASA, A0).
 - 0.5x scale and +/-0.5 bias are folded where exact (lerp for averages, constant folding); otherwise rejected.
-- Not possible: more than one register live across stages, multiply-subtract, negative constants, `clamp = false`
-  (the 3DS always clamps; the host backend counts these).
+- Not possible in ONE pass: more than one register live across stages, more than 6 stages, more than 3 texture units,
+  multiply-subtract, negative constants, `clamp = false` (the 3DS always clamps; the host backend counts these). The
+  first three are handled by the multipass planner below; the rest are still rejected.
 Equivalence of every accepted program with the GX evaluator is tested on random programs (worst difference 0.008, 8-bit
 constants); mutation checks caught 4 of 6 deliberate bugs, the other two were a 1/255 rounding change and a guard that is
 unreachable by construction.
 
+### Multipass (`include/platform/tevpass.h`, `src/platform/common/tevpass.c`, `gfx_n3ds.c`)
+`plat_gfx_set_combiner` now plans instead of lowering directly. A program that `plat_tev_lower` accepts is installed
+exactly as before (same bytes, identity unit mapping, programmed once). Otherwise `plat_tev_plan` searches a chain of at
+most 4 passes. Pass k redraws the mesh into offscreen target k & 1; pass k+1 reads it through `PLAT_TEV_SCREEN`; the last
+pass draws into the real screen with the game's blend, depth, alpha test, fog and masks.
+- A cut hands over ONE texel: (rgb of one value, alpha of one value). Everything else a later pass needs is recomputed
+  from raster color, textures and constants, so a stage that is not needed by a pass is dropped from it and the dead
+  channel of a kept stage becomes a constant write. A program that needs two independent results from earlier passes
+  (two separate 6-stage chains multiplied together, for example) is rejected: `TOO_MANY_STAGES`, `bad_stage = count`.
+  A stage that cannot be a PICA stage even alone is `UNSUPPORTED_STAGE` with its index.
+- Each candidate pass is checked by really lowering it, so a returned plan only holds passes the model can run.
+- Texture units: game units 0..7 are renumbered onto hardware units. A pass that reads the previous pass has only
+  hardware units 1 and 2 for game textures, because the previous pass is sampled through unit 0 in projective mode, the
+  only unit that has it.
+- The vertex shader emits clip-space-derived coordinates (x', y', w) for unit 0 (`scrpar`, `scrflag` uniforms and the
+  `texcoord0w` output); with projection mode the per-pixel divide makes them the pixel's own position regardless of
+  perspective. Offscreen targets are 256x512 RGBA8 (sampled textures need power-of-two sides), two of them, created on
+  first use, freed in `n3ds_gfx_exit`. If they cannot be created `plat_gfx_set_combiner` returns `UNSUPPORTED_STAGE` so the
+  caller can pick a simpler program.
+- Intermediate passes: no blend, no alpha test, all channels written, no fog; own depth test inside the draw (LESS and
+  LEQUAL games get LEQUAL, any other depth setting gets painter's order).
+- Approximation: the target keeps one fragment per pixel. Opaque meshes with a depth test are exact; alpha-blended
+  geometry or overlapping fragments with depth test off see the kept fragment in later passes.
+- Tests: `test_tevpass` (about 1,200 random programs, worst difference to the GX evaluator 0.008 with 8-bit rounding
+  between passes; single-pass programs byte-identical to `plat_tev_lower`; the executor against a simulated one-pixel
+  backend, including a failing target), `test_resources` (host backend sequencing, failed target, the probe page).
+- Probe: bottom screen page 4 (press A three times), pairs of cells that must look the same; see the header of
+  `src/game/gfx_probe.c`.
+
 ### Unverified (taken from libctru/citro3d documentation, not from a running system)
+- Multipass on the 3DS, all of it: `GPU_TEX_PROJECTION` on unit 0 together with the `texcoord0w` output as the shader
+  writes it; that a texture row equals a framebuffer row (`N3DS_PASS_FLIP_V` in `gfx_n3ds.c` flips it if the previous pass
+  shows upside down); that a render target created from a texture can be sampled in the same frame with no explicit
+  flush or split (Azahar tracks surfaces itself, so it cannot answer this for hardware); `C3D_FrameDrawOn` back to the
+  screen target keeping its contents; VRAM use (about 2 MB for the two targets).
 - `GPU_TEV_BUFFER_WRITE_CONFIG` stage indexing: "stage k's output is written to the buffer and read by later stages".
 - Buffer initial value (set to 0 explicitly) and what PREVIOUS reads in stage 0 (never emitted; PREV is lowered to a constant).
 - Fog: depth convention (0 = near, matching `C3D_DepthMap(true, 1, 1)`), table layout and entry-to-depth mapping.

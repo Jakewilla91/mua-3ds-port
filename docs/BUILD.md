@@ -50,13 +50,17 @@ in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in 
     grid, and audio (PCM beep, ADPCM, looping and streamed sounds, heard by ear, with `dspfirm.cdc` on the SD card).
   - *Compiled in CI, never run anywhere:* per-vertex lighting, texture matrices, fog table, the lowered combiner
     (registers, buffer, KONST constants, alpha operands), the 5-attribute vertex format and its shader, the resource
-    failure paths in `plat_init`, the SOC sockets. Probe: bottom-screen page 3 (press A twice).
+    failure paths in `plat_init`, the SOC sockets. Probe: bottom-screen page 3 (press A twice); multipass: page 4 (press A three times).
+  - *Pending re-check by the project owner (not yet confirmed):* probe page 3 after the sphere winding fix (row 2 four
+    identical lit spheres, row 3 fog from none to flat blue-gray, the checker on the bottom quads), then the new
+    multipass page 4 (pairs must match). Scheduled reminders are not available on this plan, so this line is the reminder.
   - *Still unverified even in Azahar:* the projection rotation with a real perspective matrix, viewport/scissor
     rotation, tiled layouts beyond the probe formats, and everything on real hardware (Azahar's NDSP and GPU are not
     proof for a console).
-- **Not implemented in `gfx_n3ds.c`:** stereo, render-to-texture (`plat_gfx_copy_screen_to_texture` returns false),
-  mipmaps, line/point primitives. Combiner programs needing more than one live GX register, multiply-subtract, or
-  two unrelated constants in one stage are rejected with an error (see `docs/GFX_MAPPING.md`).
+- **Not implemented in `gfx_n3ds.c`:** stereo, `plat_gfx_copy_screen_to_texture` (returns false), mipmaps, line/point
+  primitives. Combiner programs that do not fit one pass are run as several passes (`docs/GFX_MAPPING.md`, Multipass; never
+  run on a GPU). Still rejected with an error: multiply-subtract, two unrelated constants in one stage, and programs that
+  need two independent earlier results in one pass.
 - **Per-screen call order**: `begin_screen`, optional `clear`, then everything else. A clear after a draw/viewport call is ignored (see the comment above `activate_target`).
 - **Texture data contract**: `plat_gfx_texture_create` wants native 3DS layout: 8x8 tiles in Z-order, rows stored top first, RGBA8 bytes in A,B,G,R order. Use `plat_tex_tile_rgba8` (platform/texutil.h) for RGBA8 or the ETC1 encoder for compressed data. On Azahar the tile order and byte order were right and the first "stored upside down" guess was wrong, now fixed in both. ETC1 itself has not been looked at on screen yet (`etc1.py testpattern`). **UV convention:** the platform interface uses GX texture coordinates (v = 0 at the TOP of an image). The 3DS samples with v = 0 at the bottom, so `plat_mesh_repack` flips v (v' = 1 - v) when it builds the canonical vertex; a texture matrix would see the flipped v. Verified on Azahar for uncompressed RGBA8 and ETC1 (tile order, byte order, row order, in-block pixel order); real hardware is untested.
 - **Format probe** (bottom screen, press A to switch pages): a grid of the ten uncompressed formats from one test image, `tools/assetconv/gen_format_probe.py` documents what each cell should look like. All ten cells were checked in Azahar and matched, so the byte layouts in `pica_tile.py` are confirmed on that emulator; real hardware is still untested.

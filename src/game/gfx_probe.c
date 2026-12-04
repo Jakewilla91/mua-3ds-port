@@ -19,6 +19,18 @@
  *    3  KONST: the picture times an orange constant
  *    4  combiner registers: looks exactly like quad 1 without scrolling (texture x pink vertex
  *       color), reached through a register and the buffer
+ *
+ * Multipass page (gfx_probe_render_multipass, press A three times). Every cell is one of a PAIR, left =
+ * reference program that fits one pass, right = the same math spread over more stages / textures than one
+ * pass can hold, which the planner splits into several passes (platform/tevpass.h). The two cells of a pair
+ * must look the same (a pixel of rounding at most). Anything else is a multipass bug, and where it differs
+ * says which part: shifted, flipped, striped or shaded wrongly.
+ *  row 1  left pair: texture x raster, x orange, + blue, as 3 stages vs the same 3 spread over 9 stages
+ *         right pair: a register holding the texture across 6 stages (3 stages vs 9)
+ *  row 2  left pair: texture units 0,1 vs units 4,5 (renumbered onto hardware units, still one pass)
+ *         right pair: four textures in one program (units 4..7, needs two passes) vs the folded 2-unit form
+ *  row 3  textured, lit spheres (perspective, depth, overlap with nothing): reference, multipass, then both
+ *         again with fog (fog applies to the last pass only)
  */
 
 #include "gfx_probe.h"
@@ -35,7 +47,8 @@ typedef struct { float pos[3]; float nrm[3]; float uv[2]; uint8_t color[4]; } PV
 #define SPH_IDX   (SPH_LAT * SPH_LON * 6)
 
 static PlatMesh    g_sphere, g_sphere_hue, g_quad;
-static PlatTexture g_checker;
+static PlatTexture g_checker, g_gradient;
+static int         g_rejected;      /* combiner programs the backend refused */
 static int         g_failed;
 static PlatRenderState g_rs;
 
@@ -148,8 +161,19 @@ bool gfx_probe_init(void)
     g_checker = plat_tex_tile_rgba8(px, 32, 32, tiled)
                     ? plat_gfx_texture_create(tiled, 32, 32, PLAT_TEX_RGBA8, &repeat) : PLAT_TEXTURE_NONE;
 
+    {   /* second texture for the multipass page: a red -> blue ramp with a bright top row */
+        static uint8_t gp[32 * 32 * 4], gt[32 * 32 * 4];
+        for (int y = 0; y < 32; y++)
+            for (int x = 0; x < 32; x++) {
+                uint8_t* q = &gp[(y * 32 + x) * 4];
+                q[0] = (uint8_t)(255 - x * 8); q[1] = (y < 4) ? 255 : 96; q[2] = (uint8_t)(x * 8); q[3] = 255;
+            }
+        g_gradient = plat_tex_tile_rgba8(gp, 32, 32, gt)
+                         ? plat_gfx_texture_create(gt, 32, 32, PLAT_TEX_RGBA8, &repeat) : PLAT_TEXTURE_NONE;
+    }
+
     g_failed = (g_sphere == PLAT_MESH_NONE) + (g_sphere_hue == PLAT_MESH_NONE) + (g_quad == PLAT_MESH_NONE) +
-               (g_checker == PLAT_TEXTURE_NONE);
+               (g_checker == PLAT_TEXTURE_NONE) + (g_gradient == PLAT_TEXTURE_NONE);
     plat_gfx_default_render_state(&g_rs);
     g_rs.blend_enable = false;
     return true;
@@ -161,9 +185,11 @@ void gfx_probe_shutdown(void)
     plat_gfx_mesh_destroy(g_sphere_hue); g_sphere_hue = PLAT_MESH_NONE;
     plat_gfx_mesh_destroy(g_quad);       g_quad = PLAT_MESH_NONE;
     plat_gfx_texture_destroy(g_checker); g_checker = PLAT_TEXTURE_NONE;
+    plat_gfx_texture_destroy(g_gradient); g_gradient = PLAT_TEXTURE_NONE;
 }
 
 int gfx_probe_failed_resources(void) { return g_failed; }
+int gfx_probe_rejected_combiners(void) { return g_rejected; }
 
 /* ---- helpers ---- */
 #define T PLAT_TEV_TEXTURE
@@ -185,7 +211,7 @@ static void combiner(const PlatCombinerStage* s, int n)
 {
     int bad = -1;
     PlatCombinerResult r = plat_gfx_set_combiner(s, n, &bad);
-    if (r != PLAT_COMBINER_OK) plat_log("gfx_probe: combiner rejected (%d) at stage %d", (int)r, bad);
+    if (r != PLAT_COMBINER_OK) { g_rejected++; plat_log("gfx_probe: combiner rejected (%d) at stage %d", (int)r, bad); }
 }
 
 static void mv(float m[16], float x, float y, float z, float scale, float rot_y)
@@ -308,5 +334,154 @@ void gfx_probe_render(float t)
         combiner(s, 3);
         draw_at(g_quad, 2.4f, -2.15f, -6.0f, 1.0f, 0.0f);
     }
+    combiner(&mod, 1);
+}
+
+
+/* ---------------------------------------------------------------------------------------------- multipass page */
+#define PV PLAT_TEV_PREV
+
+static PlatCombinerStage st(PlatTevChannel c, PlatTevChannel a, int unit)
+{
+    PlatCombinerStage s;
+    memset(&s, 0, sizeof s);
+    s.color = c; s.alpha = a; s.tex_unit = (uint8_t)unit;
+    return s;
+}
+
+static PlatCombinerStage id_stage(void) { return st(ch(PV, Z, Z, Z), ch(PV, Z, Z, Z), 0); }   /* PREV = PREV */
+
+static void set_konst(PlatCombinerStage* s, float r, float g, float b, float a)
+{
+    s->konst_color[0] = r; s->konst_color[1] = g; s->konst_color[2] = b; s->konst_color[3] = a;
+}
+
+/* The three real operations of the chain pair: texture x raster, x orange, + blue. */
+static void chain_ops(PlatCombinerStage ops[3])
+{
+    ops[0] = st(ch(Z, T, R, Z), ch(Z, T, R, Z), 0);
+    ops[1] = st(ch(Z, PV, K, Z), ch(PV, Z, Z, Z), 0);
+    set_konst(&ops[1], 1.0f, 0.6f, 0.3f, 1.0f);
+    ops[2] = st(ch(K, Z, Z, PV), ch(PV, Z, Z, Z), 0);
+    set_konst(&ops[2], 0.0f, 0.0f, 0.25f, 0.0f);
+}
+
+/* Spread: ops[0], then gaps of identity stages between them, 9 stages in all. */
+static int chain_spread(PlatCombinerStage out[9], const PlatCombinerStage ops[3])
+{
+    int n = 0;
+    out[n++] = ops[0]; out[n++] = id_stage(); out[n++] = id_stage();
+    out[n++] = ops[1]; out[n++] = id_stage(); out[n++] = id_stage(); out[n++] = id_stage();
+    out[n++] = ops[2]; out[n++] = id_stage();
+    return n;
+}
+
+static void draw_pair(PlatMesh mesh, float x, float y, float z, float scale,
+                      const PlatCombinerStage* ref, int nref, const PlatCombinerStage* multi, int nmulti)
+{
+    combiner(ref, nref);
+    draw_at(mesh, x, y, z, scale, 0.0f);
+    combiner(multi, nmulti);
+    draw_at(mesh, x + 1.6f, y, z, scale, 0.0f);
+}
+
+void gfx_probe_render_multipass(float t)
+{
+    (void)t;
+    const float n = 1.0f, f = 20.0f, ty = 0.46630766f;
+    float proj[16] = { 0 };
+    proj[0] = 1.0f / (ty * (320.0f / 240.0f)); proj[5] = 1.0f / ty;
+    proj[10] = -n / (f - n); proj[14] = -f * n / (f - n); proj[11] = -1.0f;
+    plat_gfx_set_projection(proj);
+    plat_gfx_set_render_state(&g_rs);
+    PlatFog nofog = { PLAT_FOG_NONE, 0, 0, 0, 0 };
+    plat_gfx_set_fog(&nofog);
+    PlatLightState off;
+    memset(&off, 0, sizeof off);
+    plat_gfx_set_lighting(&off);
+
+    plat_gfx_bind_texture(0, g_checker, NULL);
+    plat_gfx_bind_texture(1, g_gradient, NULL);
+    plat_gfx_bind_texture(4, g_checker, NULL);
+    plat_gfx_bind_texture(5, g_gradient, NULL);
+    plat_gfx_bind_texture(6, g_checker, NULL);
+    plat_gfx_bind_texture(7, g_gradient, NULL);
+
+    const float qs = 0.9f, row1 = 2.0f, row2 = 0.1f, row3 = -2.0f;
+    const float xl = -2.9f, xr = 0.3f;        /* left pair at xl, xl + 1.6; right pair at xr, xr + 1.6 */
+
+    /* ---- row 1 ---- */
+    PlatCombinerStage ops[3], spread[9];
+    chain_ops(ops);
+    int ns = chain_spread(spread, ops);
+    draw_pair(g_quad, xl, row1, -6.0f, qs, ops, 3, spread, ns);
+
+    {   /* a register carries the texture across six stages */
+        PlatCombinerStage ref[3], multi[9];
+        ref[0] = st(ch(T, Z, Z, Z), ch(T, Z, Z, Z), 0);
+        ref[0].color.out_reg = 1; ref[0].alpha.out_reg = 1;
+        ref[1] = st(ch(R, Z, Z, Z), ch(R, Z, Z, Z), 0);
+        ref[2] = st(ch(Z, PLAT_TEV_REG0, PV, Z), ch(Z, PLAT_TEV_REG0, PV, Z), 0);
+        int m = 0;
+        multi[m++] = ref[0]; multi[m++] = ref[1];
+        for (int i = 0; i < 6; i++) multi[m++] = id_stage();
+        multi[m++] = ref[2];
+        draw_pair(g_quad, xr, row1, -6.0f, qs, ref, 3, multi, m);
+    }
+
+    /* ---- row 2 ---- */
+    {   /* the same program on units 0,1 and on units 4,5 */
+        PlatCombinerStage a[3], b[3];
+        a[0] = st(ch(T, Z, Z, Z), ch(T, Z, Z, Z), 0);
+        a[1] = st(ch(Z, PV, T, Z), ch(Z, PV, T, Z), 1);
+        a[2] = st(ch(Z, PV, R, Z), ch(Z, PV, R, Z), 0);
+        memcpy(b, a, sizeof b);
+        b[0].tex_unit = 4; b[1].tex_unit = 5;
+        draw_pair(g_quad, xl, row2, -6.0f, qs, a, 3, b, 3);
+    }
+    {   /* four textures: ((c * g) * c) * g on units 4..7, against (c * g)^2 on units 0, 1 */
+        PlatCombinerStage a[3], b[4];
+        a[0] = st(ch(T, Z, Z, Z), ch(T, Z, Z, Z), 0);
+        a[1] = st(ch(Z, PV, T, Z), ch(Z, PV, T, Z), 1);
+        a[2] = st(ch(Z, PV, PV, Z), ch(Z, PV, PV, Z), 0);
+        b[0] = st(ch(T, Z, Z, Z), ch(T, Z, Z, Z), 4);
+        b[1] = st(ch(Z, PV, T, Z), ch(Z, PV, T, Z), 5);
+        b[2] = st(ch(Z, PV, T, Z), ch(Z, PV, T, Z), 6);
+        b[3] = st(ch(Z, PV, T, Z), ch(Z, PV, T, Z), 7);
+        draw_pair(g_quad, xr, row2, -6.0f, qs, a, 3, b, 4);
+    }
+
+    /* ---- row 3: spheres ---- */
+    {
+        PlatLightState ls;
+        memset(&ls, 0, sizeof ls);
+        ls.lighting = true;
+        ls.material_diffuse[0] = ls.material_diffuse[1] = ls.material_diffuse[2] = ls.material_diffuse[3] = 1.0f;
+        ls.ambient[0] = ls.ambient[1] = ls.ambient[2] = 0.2f;
+        ls.light_count = 1;
+        ls.lights[0] = (PlatLight){ true, { 0.6f, 0.5f, 1.0f }, true, { 1, 1, 1 }, { 0, 0, 0 } };
+        plat_gfx_set_lighting(&ls);
+
+        PlatCombinerStage ref[2], multi[8];
+        ref[0] = st(ch(Z, T, R, Z), ch(Z, T, R, Z), 0);
+        ref[1] = st(ch(Z, PV, K, Z), ch(PV, Z, Z, Z), 0);
+        set_konst(&ref[1], 1.0f, 0.8f, 0.5f, 1.0f);
+        int m = 0;
+        multi[m++] = ref[0];
+        for (int i = 0; i < 5; i++) multi[m++] = id_stage();
+        multi[m++] = ref[1];
+        multi[m++] = id_stage();
+        PlatFog fog = { PLAT_FOG_LINEAR, 4.0f, 10.0f, 0.0f, 0x405070FFu };
+        draw_pair(g_sphere, -2.3f, row3, -6.0f, 0.7f, ref, 2, multi, m);
+        plat_gfx_set_fog(&fog);
+        draw_pair(g_sphere, 0.9f, row3, -6.0f, 0.7f, ref, 2, multi, m);
+        plat_gfx_set_fog(&nofog);
+    }
+
+    /* leave the state the other pages expect */
+    plat_gfx_set_lighting(&off);
+    for (int u = 1; u < 8; u++) plat_gfx_bind_texture(u, PLAT_TEXTURE_NONE, NULL);
+    plat_gfx_bind_texture(0, g_checker, NULL);
+    PlatCombinerStage mod = st(ch(Z, T, R, Z), ch(Z, T, R, Z), 0);
     combiner(&mod, 1);
 }
