@@ -53,10 +53,8 @@ static PlatVertexLayout probe_layout(void)
 
 /* A UV sphere of radius 1: the normal is the position. hue: vertex color is a ramp from the
  * south to the north pole instead of white. Winding is counter-clockwise seen from outside. */
-static PlatMesh make_sphere(bool hue)
+static void build_sphere(PVertex* v, uint16_t* idx, bool hue)
 {
-    static PVertex v[SPH_VERTS];
-    static uint16_t idx[SPH_IDX];
     const float pi = 3.14159265f;
     for (int a = 0; a <= SPH_LAT; a++) {
         float th = pi * (float)a / SPH_LAT;                 /* 0 = north pole */
@@ -82,11 +80,36 @@ static PlatMesh make_sphere(bool hue)
         for (int b = 0; b < SPH_LON; b++) {
             uint16_t i0 = (uint16_t)(a * (SPH_LON + 1) + b), i1 = (uint16_t)(i0 + 1);
             uint16_t i2 = (uint16_t)(i0 + SPH_LON + 1), i3 = (uint16_t)(i2 + 1);
-            /* seen from outside, theta grows downward and phi grows toward +z at x > 0,
-             * so (i0, i2, i1) is counter-clockwise */
-            idx[n++] = i0; idx[n++] = i2; idx[n++] = i1;
-            idx[n++] = i1; idx[n++] = i2; idx[n++] = i3;
+            /* seen from outside at +x, theta grows downward and phi grows toward the screen's
+             * left (+z), so (i0, i1, i2) and (i1, i3, i2) are counter-clockwise */
+            idx[n++] = i0; idx[n++] = i1; idx[n++] = i2;
+            idx[n++] = i1; idx[n++] = i3; idx[n++] = i2;
         }
+}
+
+int gfx_probe_sphere_bad_triangles(void)
+{
+    static PVertex v[SPH_VERTS];
+    static uint16_t idx[SPH_IDX];
+    build_sphere(v, idx, false);
+    int bad = 0;
+    for (int t = 0; t + 2 < SPH_IDX; t += 3) {
+        const float *a = v[idx[t]].pos, *b = v[idx[t + 1]].pos, *c = v[idx[t + 2]].pos;
+        float e1[3] = { b[0]-a[0], b[1]-a[1], b[2]-a[2] }, e2[3] = { c[0]-a[0], c[1]-a[1], c[2]-a[2] };
+        float n[3] = { e1[1]*e2[2]-e1[2]*e2[1], e1[2]*e2[0]-e1[0]*e2[2], e1[0]*e2[1]-e1[1]*e2[0] };
+        float len2 = n[0]*n[0] + n[1]*n[1] + n[2]*n[2];
+        if (len2 < 1e-12f) continue;                       /* degenerate triangle at a pole */
+        float cen[3] = { a[0]+b[0]+c[0], a[1]+b[1]+c[1], a[2]+b[2]+c[2] };
+        if (n[0]*cen[0] + n[1]*cen[1] + n[2]*cen[2] <= 0.0f) bad++;   /* normal must point outward */
+    }
+    return bad;
+}
+
+static PlatMesh make_sphere(bool hue)
+{
+    static PVertex v[SPH_VERTS];
+    static uint16_t idx[SPH_IDX];
+    build_sphere(v, idx, hue);
     PlatVertexLayout l = probe_layout();
     return plat_gfx_mesh_create(v, SPH_VERTS, &l, idx, SPH_IDX, PLAT_PRIM_TRIANGLES);
 }

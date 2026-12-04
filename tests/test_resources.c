@@ -4,6 +4,7 @@
 #include "game.h"
 #include "platform/platform.h"
 #include "host_gfx.h"
+#include "gfx_probe.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -145,8 +146,14 @@ static void test_game_init_exhausted_tables(void)
     game_shutdown();
 }
 
+static void test_probe_sphere_winding(void)
+{
+    CHECK(gfx_probe_sphere_bad_triangles() == 0);   /* back-face culling must keep the outside */
+}
+
 int main(void)
 {
+    test_probe_sphere_winding();
     test_injected_failure_is_clean();
     test_exhaustion_and_reuse();
     test_bad_arguments();

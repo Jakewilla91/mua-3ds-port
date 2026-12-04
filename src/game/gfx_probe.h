@@ -8,5 +8,6 @@ bool gfx_probe_init(void);                 /* false only if the combiner setup i
 void gfx_probe_shutdown(void);
 void gfx_probe_render(float time);         /* draws into the bottom screen, already begun */
 int  gfx_probe_failed_resources(void);
+int  gfx_probe_sphere_bad_triangles(void);  /* triangles wound clockwise seen from outside (want 0) */
 
 #endif
