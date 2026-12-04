@@ -1,27 +1,29 @@
-/* Probe page for the graphics features beyond plain textured triangles. What each cell
- * should look like (the whole page is drawn with a GX-style perspective projection, view
- * looking down -z):
+/* Probe page for the graphics features beyond plain textured triangles. The page is drawn with
+ * a GX-style perspective projection, view looking down -z. What each cell should look like:
  *
- *  row 1  three spheres, lighting
- *    left    directional light that swings around the sphere, a little ambient: a bright
- *            side that moves, a dim side that never goes black
- *    middle  point light orbiting a sphere whose MATERIAL is the vertex color (a hue ramp
- *            from bottom to top): the lit spot moves, the hues stay
- *    right   lighting off: flat vertex colors, no shading at all (control)
- *  row 2  four lit spheres at increasing distance with linear fog toward blue-gray: the
- *         farthest should be nearly the fog color, the nearest unfogged
- *  row 3  textured quads
- *    1  texture matrix: the picture scrolls sideways (u translation), wrapping
+ *  row 1  lighting, no fog
+ *    left    white sphere, directional light swinging around it, a little ambient: the bright
+ *            side moves, the dark side never goes black
+ *    middle  sphere whose MATERIAL is the vertex color (hue ramp, top red / middle green /
+ *            bottom blue), point light orbiting it: the lit spot moves, the hues stay
+ *    right   same hue sphere with lighting OFF: flat vertex colors, no shading (control)
+ *  row 2  four white spheres at 3, 6, 10 and 14 units, all drawn the same size on screen, lit
+ *         by a fixed light from the upper front-right (front face clearly lit, shaded toward the
+ *         left and bottom). NO fog: all four must look identical. If they do not, lighting or
+ *         projection is at fault, not fog.
+ *  row 3  the same four spheres with linear fog (start 4, end 16) toward blue-gray: the first
+ *         identical to row 2, then increasingly blue-gray, the last nearly flat fog color
+ *  row 4  textured quads (an 8-pixel checker, red top-left cell, pink vertex color)
+ *    1  texture matrix: the picture scrolls sideways (wrapping)
  *    2  texture matrix: the picture rotates about its center
- *    3  KONST: the picture times an orange constant (RGB), alpha from the constant's alpha
- *    4  combiner registers: texture goes through a register and the buffer, then is
- *       multiplied with the vertex color. Looks exactly like "texture x pink vertex color"
- *       (a plain modulate), only reached by another route.
- *
- * Nothing here has been seen on hardware or an emulator yet when this file is written. */
+ *    3  KONST: the picture times an orange constant
+ *    4  combiner registers: looks exactly like quad 1 without scrolling (texture x pink vertex
+ *       color), reached through a register and the buffer
+ */
 
 #include "gfx_probe.h"
 #include "platform/platform.h"
+#include "platform/texutil.h"
 #include <math.h>
 #include <string.h>
 
@@ -117,8 +119,11 @@ bool gfx_probe_init(void)
             p[0] = on ? 240 : 40; p[1] = on ? 240 : 40; p[2] = on ? 240 : 80; p[3] = 255;
             if (x < 8 && y < 8) { p[0] = 255; p[1] = 40; p[2] = 40; }        /* red top-left cell */
         }
+    /* texture data must be in the 3DS tiled layout (docs/BUILD.md): tile it first */
+    static uint8_t tiled[32 * 32 * 4];
     PlatSampler repeat = { PLAT_WRAP_REPEAT, PLAT_WRAP_REPEAT, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
-    g_checker = plat_gfx_texture_create(px, 32, 32, PLAT_TEX_RGBA8, &repeat);
+    g_checker = plat_tex_tile_rgba8(px, 32, 32, tiled)
+                    ? plat_gfx_texture_create(tiled, 32, 32, PLAT_TEX_RGBA8, &repeat) : PLAT_TEXTURE_NONE;
 
     g_failed = (g_sphere == PLAT_MESH_NONE) + (g_sphere_hue == PLAT_MESH_NONE) + (g_quad == PLAT_MESH_NONE) +
                (g_checker == PLAT_TEXTURE_NONE);
@@ -203,36 +208,41 @@ void gfx_probe_render(float t)
     ls.ambient[0] = ls.ambient[1] = ls.ambient[2] = 0.15f;
     ls.light_count = 1;
 
-    /* directional: direction toward the light swings around the y axis, from the front-ish */
+    const float row1_y = 2.0f, r1 = 0.7f;
     ls.lights[0] = (PlatLight){ true, { 2.0f * sinf(t), 0.5f, 2.0f * cosf(t) }, true, { 1, 1, 1 }, { 0, 0, 0 } };
     plat_gfx_set_lighting(&ls);
-    draw_at(g_sphere, -2.3f, 1.5f, -6.0f, 1.0f, 0.0f);
+    draw_at(g_sphere, -2.4f, row1_y, -6.0f, r1, 0.0f);
 
-    /* point light orbiting in view space around the middle sphere, vertex color is the material */
     ls.material_from_vertex = true;
     ls.lights[0] = (PlatLight){ true, { 2.2f * sinf(t * 1.3f), 1.5f, -6.0f + 2.2f * cosf(t * 1.3f) }, false,
                                 { 1, 1, 1 }, { 1.0f, 0.0f, 0.04f } };
     plat_gfx_set_lighting(&ls);
-    draw_at(g_sphere_hue, 0.0f, 1.5f, -6.0f, 1.0f, 0.0f);
+    draw_at(g_sphere_hue, 0.0f, row1_y, -6.0f, r1, 0.0f);
 
-    /* lighting off: control */
     PlatLightState off;
     memset(&off, 0, sizeof off);
     plat_gfx_set_lighting(&off);
-    draw_at(g_sphere_hue, 2.3f, 1.5f, -6.0f, 1.0f, 0.0f);
+    draw_at(g_sphere_hue, 2.4f, row1_y, -6.0f, r1, 0.0f);
 
-    /* ---- row 2: fog ---- */
+    /* ---- rows 2 and 3: the same four spheres without and with fog. Each is scaled with its
+     * distance so all four cover the same area of the screen; only fog can tell them apart. ---- */
     ls.material_from_vertex = false;
-    ls.lights[0] = (PlatLight){ true, { 0.5f, 1.0f, 1.0f }, true, { 1, 1, 1 }, { 0, 0, 0 } };
+    ls.lights[0] = (PlatLight){ true, { 0.6f, 0.5f, 1.0f }, true, { 1, 1, 1 }, { 0, 0, 0 } };
     plat_gfx_set_lighting(&ls);
-    PlatFog fog = { PLAT_FOG_LINEAR, 4.0f, 16.0f, 0.0f, 0x405070FFu };
-    plat_gfx_set_fog(&fog);
     const float fx[4] = { -2.4f, -0.8f, 0.8f, 2.4f }, fz[4] = { -3.0f, -6.0f, -10.0f, -14.0f };
-    for (int i = 0; i < 4; i++) draw_at(g_sphere, fx[i] * -fz[i] / 6.0f, -0.4f * -fz[i] / 6.0f, fz[i], 0.8f, 0.0f);
+    PlatFog fog = { PLAT_FOG_LINEAR, 4.0f, 16.0f, 0.0f, 0x405070FFu };
+    for (int row = 0; row < 2; row++) {
+        plat_gfx_set_fog(row ? &fog : &nofog);
+        float y = row ? -0.7f : 0.6f;
+        for (int i = 0; i < 4; i++) {
+            float k = -fz[i] / 6.0f;                       /* same screen size and position at every distance */
+            draw_at(g_sphere, fx[i] * k, y * k, fz[i], 0.45f * k, 0.0f);
+        }
+    }
     plat_gfx_set_fog(&nofog);
     plat_gfx_set_lighting(&off);
 
-    /* ---- row 3: textured quads ---- */
+    /* ---- row 4: textured quads ---- */
     plat_gfx_bind_texture(0, g_checker, NULL);
     PlatCombinerStage mod;
     memset(&mod, 0, sizeof mod);
@@ -243,14 +253,14 @@ void gfx_probe_render(float t)
     float tm[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
     tm[12] = fmodf(t * 0.25f, 1.0f);                                  /* scroll in u */
     plat_gfx_set_texture_matrix(0, tm);
-    draw_at(g_quad, -2.4f, -1.9f, -6.0f, 1.3f, 0.0f);
+    draw_at(g_quad, -2.4f, -2.15f, -6.0f, 1.0f, 0.0f);
 
     {   /* rotate about the center: translate(.5,.5) * rotate * translate(-.5,-.5) */
         float c = cosf(t), s = sinf(t);
         float r[16] = { c, s, 0, 0,  -s, c, 0, 0,  0, 0, 1, 0,
                         0.5f - 0.5f * c + 0.5f * s, 0.5f - 0.5f * s - 0.5f * c, 0, 1 };
         plat_gfx_set_texture_matrix(0, r);
-        draw_at(g_quad, -0.8f, -1.9f, -6.0f, 1.3f, 0.0f);
+        draw_at(g_quad, -0.8f, -2.15f, -6.0f, 1.0f, 0.0f);
     }
     plat_gfx_set_texture_matrix(0, NULL);
 
@@ -261,7 +271,7 @@ void gfx_probe_render(float t)
         k.alpha = ch(Z, T, K, Z);
         k.konst_color[0] = 1.0f; k.konst_color[1] = 0.5f; k.konst_color[2] = 0.1f; k.konst_color[3] = 1.0f;
         combiner(&k, 1);
-        draw_at(g_quad, 0.8f, -1.9f, -6.0f, 1.3f, 0.0f);
+        draw_at(g_quad, 0.8f, -2.15f, -6.0f, 1.0f, 0.0f);
     }
 
     {   /* registers: stage 0 texture -> REG0, stage 1 raster -> PREV, stage 2 PREV * REG0 */
@@ -273,7 +283,7 @@ void gfx_probe_render(float t)
         s[2].color = ch(Z, PLAT_TEV_REG0, PLAT_TEV_PREV, Z);
         s[2].alpha = ch(Z, PLAT_TEV_REG0, PLAT_TEV_PREV, Z);
         combiner(s, 3);
-        draw_at(g_quad, 2.4f, -1.9f, -6.0f, 1.3f, 0.0f);
+        draw_at(g_quad, 2.4f, -2.15f, -6.0f, 1.0f, 0.0f);
     }
     combiner(&mod, 1);
 }
