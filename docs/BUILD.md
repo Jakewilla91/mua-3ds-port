@@ -53,8 +53,8 @@ in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in 
     failure paths in `plat_init`, the SOC sockets. Probe: bottom-screen page 3 (press A twice); multipass: page 4 (press A three times).
   - *Seen working in Azahar, second round (reported by the project owner):* probe page 3 after the sphere winding fix
     (lit spheres, fog, checker quads), and probe page 4: every single-pass / multipass pair matched. Page 4 had no
-    description of its absolute look when it was tested, so a matching pair only proves multipass equals single pass;
-    the expected look is now written in the header of `src/game/gfx_probe.c`.
+    description of its absolute look at first; the expected look is written in the header of `src/game/gfx_probe.c`
+    and the project owner then confirmed page 4 looks as described.
   - *Still unverified even in Azahar:* the projection rotation with a real perspective matrix, viewport/scissor
     rotation, tiled layouts beyond the probe formats, and everything on real hardware (Azahar's NDSP and GPU are not
     proof for a console).
