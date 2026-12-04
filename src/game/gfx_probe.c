@@ -31,6 +31,17 @@
  *         right pair: four textures in one program (units 4..7, needs two passes) vs the folded 2-unit form
  *  row 3  textured, lit spheres (perspective, depth, overlap with nothing): reference, multipass, then both
  *         again with fog (fog applies to the last pass only)
+ *
+ * What the cells look like (so that two matching cells are not two matching blanks):
+ *  row 1 left pair   the checker (red top-left cell) times the quad's pink vertex color, then times orange
+ *                    (1, .6, .3), then lifted toward blue (+.25 blue): an orange-pink checker, blue-tinged
+ *  row 1 right pair  the plain checker times pink, same as the register quad on page 3
+ *  row 2 left pair   the checker times a red-to-blue ramp (red at the left edge, blue at the right, brighter
+ *                    green in the top eighth) times pink: a checker shading from red to blue
+ *  row 2 right pair  the same ramp and checker applied twice: darker, more saturated, higher contrast than the
+ *                    left pair (squared)
+ *  row 3             lit checker-textured spheres tinted orange (1, .8, .5), brightest toward the upper right;
+ *                    the right two are pulled about a third of the way toward blue-gray by fog
  */
 
 #include "gfx_probe.h"

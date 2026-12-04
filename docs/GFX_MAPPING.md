@@ -108,10 +108,11 @@ pass draws into the real screen with the game's blend, depth, alpha test, fog an
   between passes; single-pass programs byte-identical to `plat_tev_lower`; the executor against a simulated one-pixel
   backend, including a failing target), `test_resources` (host backend sequencing, failed target, the probe page).
 - Probe: bottom screen page 4 (press A three times), pairs of cells that must look the same; see the header of
-  `src/game/gfx_probe.c`.
+  `src/game/gfx_probe.c`. Seen in Azahar: every pair matched (single pass vs multipass), so projective sampling of the
+  previous pass, the texture orientation and the pass sequencing behave on that emulator. Hardware is untested.
 
 ### Unverified (taken from libctru/citro3d documentation, not from a running system)
-- Multipass on the 3DS, all of it: `GPU_TEX_PROJECTION` on unit 0 together with the `texcoord0w` output as the shader
+- Multipass on a real 3DS (Azahar showed the pairs matching): `GPU_TEX_PROJECTION` on unit 0 together with the `texcoord0w` output as the shader
   writes it; that a texture row equals a framebuffer row (`N3DS_PASS_FLIP_V` in `gfx_n3ds.c` flips it if the previous pass
   shows upside down); that a render target created from a texture can be sampled in the same frame with no explicit
   flush or split (Azahar tracks surfaces itself, so it cannot answer this for hardware); `C3D_FrameDrawOn` back to the

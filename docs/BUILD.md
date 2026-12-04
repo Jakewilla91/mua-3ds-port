@@ -51,9 +51,10 @@ in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in 
   - *Compiled in CI, never run anywhere:* per-vertex lighting, texture matrices, fog table, the lowered combiner
     (registers, buffer, KONST constants, alpha operands), the 5-attribute vertex format and its shader, the resource
     failure paths in `plat_init`, the SOC sockets. Probe: bottom-screen page 3 (press A twice); multipass: page 4 (press A three times).
-  - *Pending re-check by the project owner (not yet confirmed):* probe page 3 after the sphere winding fix (row 2 four
-    identical lit spheres, row 3 fog from none to flat blue-gray, the checker on the bottom quads), then the new
-    multipass page 4 (pairs must match). Scheduled reminders are not available on this plan, so this line is the reminder.
+  - *Seen working in Azahar, second round (reported by the project owner):* probe page 3 after the sphere winding fix
+    (lit spheres, fog, checker quads), and probe page 4: every single-pass / multipass pair matched. Page 4 had no
+    description of its absolute look when it was tested, so a matching pair only proves multipass equals single pass;
+    the expected look is now written in the header of `src/game/gfx_probe.c`.
   - *Still unverified even in Azahar:* the projection rotation with a real perspective matrix, viewport/scissor
     rotation, tiled layouts beyond the probe formats, and everything on real hardware (Azahar's NDSP and GPU are not
     proof for a console).
