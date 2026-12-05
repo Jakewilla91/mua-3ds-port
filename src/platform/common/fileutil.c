@@ -1,9 +1,12 @@
 #include "platform/fileutil.h"
 #include <limits.h>
+#include <sys/stat.h>
 
 size_t plat_stdio_size(FILE* fp)
 {
     if (!fp) return PLAT_FILE_SIZE_ERROR;
+    struct stat st;
+    if (fstat(fileno(fp), &st) == 0 && !S_ISREG(st.st_mode)) return PLAT_FILE_SIZE_ERROR;   /* a directory "ends" at LONG_MAX */
     long cur = ftell(fp);
     if (cur < 0) return PLAT_FILE_SIZE_ERROR;
     if (fseek(fp, 0, SEEK_END) != 0) return PLAT_FILE_SIZE_ERROR;
@@ -16,6 +19,7 @@ size_t plat_stdio_size(FILE* fp)
 bool plat_stdio_read_all(const char* path, void* dst, size_t cap, size_t* out_n)
 {
     if (out_n) *out_n = 0;
+    if (!path || !path[0] || (!dst && cap)) return false;      /* a NULL path or a missing buffer is an error, not a crash */
     FILE* fp = fopen(path, "rb");
     if (!fp) return false;
     size_t size = plat_stdio_size(fp);

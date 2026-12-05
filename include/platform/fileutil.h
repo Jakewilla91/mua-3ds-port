@@ -8,8 +8,8 @@
 
 #define PLAT_FILE_SIZE_ERROR ((size_t)-1)
 
-/* Size of an open file; the read position is restored. PLAT_FILE_SIZE_ERROR if the stream cannot
- * seek or tell (pipes) or the size does not fit a size_t. (An empty file is 0.) */
+/* Size of an open regular file; the read position is restored. PLAT_FILE_SIZE_ERROR if the stream cannot
+ * seek or tell (pipes), or is not a regular file (directory) or the size does not fit a size_t. (An empty file is 0.) */
 size_t plat_stdio_size(FILE* fp);
 
 /* Read a whole file into dst.
