@@ -12,6 +12,7 @@
 #include "platform/gfxfx.h"
 #include <math.h>
 #include "platform/screencopy.h"
+#include "platform/membudget.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,7 @@ static struct {
     unsigned fail_tex_in, fail_mesh_in;    /* fault injection: fail the Nth next creation (1 = next) */
     bool     tex_used[HOST_MAX_TEXTURES];
     int      tex_w[HOST_MAX_TEXTURES], tex_h[HOST_MAX_TEXTURES];
+    size_t   tex_bytes[HOST_MAX_TEXTURES], mesh_bytes[HOST_MAX_MESHES];   /* booked in platform/membudget.h */
     PlatTexFormat tex_fmt[HOST_MAX_TEXTURES];
     int      screen;                       /* 0 = no begin_screen yet, else 1 + PlatScreen (zero-init safe) */
     unsigned copies, bad_copies;           /* plat_gfx_copy_screen_to_texture: accepted / refused */
@@ -106,13 +108,17 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
         return PLAT_TEXTURE_NONE;
     }
     if (inject(&g.fail_tex_in)) { g.failed_textures++; return PLAT_TEXTURE_NONE; }
+    size_t tbytes = plat_tex_bytes(fmt, w, h);
+    if (!plat_mem_acquire(PLAT_MEM_TEXTURE, tbytes)) { g.failed_textures++; return PLAT_TEXTURE_NONE; }   /* over budget */
     for (int i = 0; i < HOST_MAX_TEXTURES; i++) {
         if (g.tex_used[i]) continue;
         g.tex_used[i] = true;
+        g.tex_bytes[i] = tbytes;
         g.tex_w[i] = w; g.tex_h[i] = h; g.tex_fmt[i] = fmt;
         g.textures_live++;
         return (PlatTexture)(i + 1);
     }
+    plat_mem_release(PLAT_MEM_TEXTURE, tbytes);
     g.failed_textures++;
     return PLAT_TEXTURE_NONE;
 }
@@ -121,6 +127,7 @@ void plat_gfx_texture_destroy(PlatTexture t)
     if (t == PLAT_TEXTURE_NONE) return;                       /* destroying NONE is always fine */
     if (t > HOST_MAX_TEXTURES || !g.tex_used[t - 1]) { g.bad_destroys++; return; }
     g.tex_used[t - 1] = false;
+    plat_mem_release(PLAT_MEM_TEXTURE, g.tex_bytes[t - 1]);
     g.textures_live--;
 }
 /* Same contract as the 3DS backend (include/platform/gfx.h): inside a screen, dst a live RGBA8 texture of exactly
@@ -162,12 +169,17 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
         }
     }
     if (inject(&g.fail_mesh_in)) { g.failed_meshes++; return PLAT_MESH_NONE; }
+    int tri_cap = plat_mesh_max_triangle_indices(prim, n);
+    size_t mbytes = (size_t)vertex_count * PLAT_CANON_VERTEX_BYTES + (size_t)(tri_cap > 0 ? tri_cap : n) * sizeof(uint16_t);
+    if (!plat_mem_acquire(PLAT_MEM_MESH, mbytes)) { g.failed_meshes++; return PLAT_MESH_NONE; }   /* over budget */
     for (int i = 0; i < HOST_MAX_MESHES; i++) {
         if (g.mesh_used[i]) continue;
         g.mesh_used[i] = true;
+        g.mesh_bytes[i] = mbytes;
         g.meshes_live++;
         return (PlatMesh)(i + 1);
     }
+    plat_mem_release(PLAT_MEM_MESH, mbytes);
     g.failed_meshes++;
     return PLAT_MESH_NONE;
 }
@@ -176,6 +188,7 @@ void plat_gfx_mesh_destroy(PlatMesh m)
     if (m == PLAT_MESH_NONE) return;
     if (m > HOST_MAX_MESHES || !g.mesh_used[m - 1]) { g.bad_destroys++; return; }
     g.mesh_used[m - 1] = false;
+    plat_mem_release(PLAT_MEM_MESH, g.mesh_bytes[m - 1]);
     g.meshes_live--;
 }
 

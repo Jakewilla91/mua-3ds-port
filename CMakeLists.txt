@@ -13,6 +13,7 @@ add_library(mua_common STATIC
     src/platform/common/gfxfx.c
     src/platform/common/fileutil.c
     src/platform/common/savefile.c
+    src/platform/common/membudget.c
     src/platform/common/meshutil.c
     src/platform/common/audiocommon.c
     src/platform/common/texutil.c
@@ -102,6 +103,11 @@ add_test(NAME screencopy COMMAND test_screencopy)
 add_executable(test_netpad tests/test_netpad.c src/platform/host/netio_host.c)
 target_link_libraries(test_netpad PRIVATE mua_common)
 add_test(NAME netpad COMMAND test_netpad)
+
+add_executable(test_membudget tests/test_membudget.c src/platform/host/gfx_host.c src/platform/host/audio_host.c)
+target_include_directories(test_membudget PRIVATE src/platform/host)
+target_link_libraries(test_membudget PRIVATE mua_common)
+add_test(NAME membudget COMMAND test_membudget)
 
 add_executable(test_netpad_lossy tests/test_netpad_lossy.c tests/netio_sim.c tests/impair.c)
 target_link_libraries(test_netpad_lossy PRIVATE mua_common)

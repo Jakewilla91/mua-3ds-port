@@ -21,6 +21,7 @@
 #include "platform/tevpass.h"
 #include "platform/gfxfx.h"
 #include "platform/screencopy.h"
+#include "platform/membudget.h"
 #include "shader_n3ds.h"
 #include "gfx_n3ds.h"
 
@@ -203,7 +204,7 @@ void plat_gfx_set_stereo(float separation)
  * failing somewhere nobody checks. The size is a guess, not measured on hardware. */
 #define LINEAR_RESERVE (512u * 1024u)
 
-typedef struct { bool used; C3D_Tex tex; } TexSlot;
+typedef struct { bool used; C3D_Tex tex; size_t booked; } TexSlot;
 static TexSlot g_tex[MAX_TEXTURES];
 static unsigned g_failed_creates;
 
@@ -230,10 +231,13 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
                  w, h, (unsigned)linearSpaceFree(), (unsigned)LINEAR_RESERVE);
         return PLAT_TEXTURE_NONE;
     }
+    size_t tbytes = plat_tex_bytes(fmt, w, h);
+    if (!plat_mem_acquire(PLAT_MEM_TEXTURE, tbytes)) { g_failed_creates++; plat_log("gfx: texture %dx%d over the memory budget", w, h); return PLAT_TEXTURE_NONE; }
     for (int i = 0; i < MAX_TEXTURES; i++) {
         if (g_tex[i].used) continue;
         C3D_Tex* t = &g_tex[i].tex;
         if (!C3D_TexInit(t, (u16)w, (u16)h, map_tex_format(fmt))) {
+            plat_mem_release(PLAT_MEM_TEXTURE, tbytes);
             g_failed_creates++;
             plat_log("gfx: C3D_TexInit %dx%d failed (linear free %u, vram free %u)",
                      w, h, (unsigned)linearSpaceFree(), (unsigned)vramSpaceFree());
@@ -246,8 +250,10 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
             C3D_TexSetWrap(t, map_wrap(sampler->wrap_s), map_wrap(sampler->wrap_t));
         }
         g_tex[i].used = true;
+        g_tex[i].booked = tbytes;
         return (PlatTexture)(i + 1);
     }
+    plat_mem_release(PLAT_MEM_TEXTURE, tbytes);
     g_failed_creates++;
     plat_log("gfx: texture table full (%d slots)", MAX_TEXTURES);
     return PLAT_TEXTURE_NONE;
@@ -257,11 +263,13 @@ void plat_gfx_texture_destroy(PlatTexture t)
 {
     if (t == PLAT_TEXTURE_NONE || t > MAX_TEXTURES || !g_tex[t - 1].used) return;
     C3D_TexDelete(&g_tex[t - 1].tex);
+    plat_mem_release(PLAT_MEM_TEXTURE, g_tex[t - 1].booked);
     g_tex[t - 1].used = false;
 }
 
 typedef struct {
     bool        used;
+    size_t      booked;   /* bytes booked in platform/membudget.h */
     void*       vbo;      /* PlatCanonVertex[], linear memory */
     uint16_t*   ibo;      /* triangle list, linear memory */
     int         index_count;
@@ -328,9 +336,16 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
 
     size_t vbytes = (size_t)vertex_count * PLAT_CANON_VERTEX_BYTES;
     size_t ibytes = (size_t)nout * sizeof(uint16_t);
+    if (!plat_mem_acquire(PLAT_MEM_MESH, vbytes + ibytes)) {
+        free(tris);
+        g_failed_creates++;
+        plat_log("gfx: mesh (%d vertices) over the memory budget", vertex_count);
+        return PLAT_MESH_NONE;
+    }
     void* vbo = linearAlloc(vbytes);
     uint16_t* ibo = (uint16_t*)linearAlloc(ibytes);
     if (!vbo || !ibo || !plat_mesh_repack(vertices, vertex_count, layout, (PlatCanonVertex*)vbo)) {
+        plat_mem_release(PLAT_MEM_MESH, vbytes + ibytes);
         if (vbo) linearFree(vbo);
         if (ibo) linearFree(ibo);
         free(tris);
@@ -345,6 +360,7 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
 
     MeshSlot* m = &g_mesh[slot];
     m->used = true;
+    m->booked = vbytes + ibytes;
     m->vbo = vbo;
     m->ibo = ibo;
     m->index_count = nout;
@@ -359,6 +375,7 @@ void plat_gfx_mesh_destroy(PlatMesh h)
     MeshSlot* m = &g_mesh[h - 1];
     linearFree(m->vbo);
     linearFree(m->ibo);
+    plat_mem_release(PLAT_MEM_MESH, m->booked);
     memset(m, 0, sizeof *m);
 }
 
@@ -614,7 +631,9 @@ static bool     g_plan_direct = true;
  * upside down. */
 #define N3DS_PASS_FLIP_V 0
 
-typedef struct { C3D_Tex tex; C3D_RenderTarget* rt; bool tex_ok; } PassTarget;
+/* VRAM booked per target: the RGBA8 texture plus its 24-bit-depth + stencil buffer (4 bytes a pixel; a 16-bit fallback uses less) */
+#define PASS_TARGET_BYTES ((size_t)PASS_TEX_W * PASS_TEX_H * 8)
+typedef struct { C3D_Tex tex; C3D_RenderTarget* rt; bool tex_ok; bool booked; } PassTarget;
 static PassTarget g_pt[2];
 static bool g_pt_ready, g_pt_failed;
 static bool g_pass_warned;
@@ -623,6 +642,7 @@ static void pass_target_free(PassTarget* t)
 {
     if (t->rt) { C3D_RenderTargetDelete(t->rt); t->rt = NULL; }
     if (t->tex_ok) { C3D_TexDelete(&t->tex); t->tex_ok = false; }
+    if (t->booked) { plat_mem_release(PLAT_MEM_TARGET, PASS_TARGET_BYTES); t->booked = false; }
 }
 
 static bool pass_targets_ensure(void)
@@ -631,6 +651,12 @@ static bool pass_targets_ensure(void)
     if (g_pt_failed) return false;
     for (int i = 0; i < 2; i++) {
         PassTarget* t = &g_pt[i];
+        if (!plat_mem_acquire(PLAT_MEM_TARGET, PASS_TARGET_BYTES)) {
+            plat_log("gfx: multipass target %d over the VRAM budget", i);
+            g_pt_failed = true; g_failed_creates++;
+            return false;
+        }
+        t->booked = true;
         if (!C3D_TexInitVRAM(&t->tex, PASS_TEX_W, PASS_TEX_H, GPU_RGBA8)) {
             plat_log("gfx: multipass target %d: C3D_TexInitVRAM failed (vram free %u)", i, (unsigned)vramSpaceFree());
             g_pt_failed = true; g_failed_creates++;
@@ -843,20 +869,22 @@ static void*     g_cq_vbo;
 static uint16_t* g_cq_ibo;
 static C3D_BufInfo g_cq_buf;
 
+#define COPY_QUAD_BYTES (4 * PLAT_CANON_VERTEX_BYTES + 6 * sizeof(uint16_t))
 static void copy_quad_free(void)
 {
     if (g_cq_vbo) linearFree(g_cq_vbo);
     if (g_cq_ibo) linearFree(g_cq_ibo);
+    if (g_cq_vbo || g_cq_ibo) plat_mem_release(PLAT_MEM_MESH, COPY_QUAD_BYTES);
     g_cq_vbo = NULL; g_cq_ibo = NULL;
 }
 
 static bool copy_quad_ensure(void)
 {
     if (g_cq_vbo) return true;
-    if (!linear_room_for(4 * PLAT_CANON_VERTEX_BYTES + 6 * sizeof(uint16_t))) return false;
+    if (!linear_room_for(COPY_QUAD_BYTES) || !plat_mem_acquire(PLAT_MEM_MESH, COPY_QUAD_BYTES)) return false;
     g_cq_vbo = linearAlloc(4 * PLAT_CANON_VERTEX_BYTES);
     g_cq_ibo = (uint16_t*)linearAlloc(6 * sizeof(uint16_t));
-    if (!g_cq_vbo || !g_cq_ibo) { copy_quad_free(); return false; }
+    if (!g_cq_vbo || !g_cq_ibo) { copy_quad_free(); if (!g_cq_vbo && !g_cq_ibo) plat_mem_release(PLAT_MEM_MESH, COPY_QUAD_BYTES); return false; }
     static const uint16_t idx[6] = { 0, 1, 2, 0, 2, 3 };
     memcpy(g_cq_ibo, idx, sizeof idx);
     GSPGPU_FlushDataCache(g_cq_ibo, sizeof idx);

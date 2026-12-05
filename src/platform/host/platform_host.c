@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 199309L   /* clock_gettime under -std=c11 */
 
 #include "platform/platform.h"
+#include "platform/membudget.h"
 #include "platform/fileutil.h"
 #include "platform/savefile.h"
 #include "host_gfx.h"
@@ -94,3 +95,10 @@ void plat_input_poll(PlatInput* out) { memset(out, 0, sizeof *out); }
 /* ---- Graphics: see gfx_host.c ---- */
 
 /* ---- Audio: see audio_host.c ---- */
+
+void plat_mem_log_report(const char* label)
+{
+    char buf[1024];
+    plat_mem_format_report(buf, sizeof buf);
+    plat_log("memory (%s):\n%s", label ? label : "report", buf);
+}

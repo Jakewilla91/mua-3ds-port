@@ -203,12 +203,15 @@ static void test_multipass_probe_page(void)
     CHECK(multi == 2 * 5 && failed == 0 && errors == 0);   /* 5 multipass cells per render: chain, register, 4 textures, 2 spheres */
     CHECK(gfx_probe_failed_resources() == 0);
     gfx_probe_shutdown();
+    CHECK(plat_mem_balanced());                                        /* and every byte is given back: no leak */
 }
 
 static void test_copy_probe_page(void)
 {
     host_gfx_reset();
+    plat_mem_reset();
     CHECK(gfx_probe_init());
+    CHECK(!plat_mem_balanced());                                       /* the probe's textures and meshes are booked */
     plat_gfx_begin_screen(SCREEN_BOTTOM);
     gfx_probe_render_copy(0.0f);
     gfx_probe_render_copy(1.0f);

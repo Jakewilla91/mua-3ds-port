@@ -9,6 +9,7 @@
 
 #include "platform/audio.h"
 #include "platform/audiocommon.h"
+#include "platform/membudget.h"
 #include "host_audio.h"
 #include <math.h>
 #include <stdio.h>
@@ -21,10 +22,10 @@
 #define HOST_STREAM_AHEAD    2            /* chunks of audio to keep buffered */
 #define HOST_MAX_READS_PER_FILL 16
 
-typedef struct { bool used; PlatSoundDesc desc; } HostSound;
+typedef struct { bool used; PlatSoundDesc desc; size_t bytes; } HostSound;
 
 typedef struct {
-    bool           stream, paused;
+    bool           stream, paused, booked;
     int            sound;                 /* index into sounds[] (non-stream) */
     PlatPlayParams params;
     double         pos;                   /* samples played so far (non-stream) */
@@ -90,8 +91,16 @@ static void sanitize(PlatPlayParams* p)
     if (p->loop != PLAT_LOOP_OFF && p->loop != PLAT_LOOP_ON) p->loop = PLAT_LOOP_DEFAULT;
 }
 
+/* The buffers a stream voice would hold on the 3DS (3 chunks), booked so both backends show the same budget. */
+#define HOST_STREAM_BOOK ((size_t)3 * 16384)
+static void unbook_stream(HostVoice* v)
+{
+    if (v->booked) { plat_mem_release(PLAT_MEM_AUDIO, HOST_STREAM_BOOK); v->booked = false; }
+}
+
 static void finish(int slot)
 {
+    unbook_stream(&g.voices[slot]);
     plat_voicepool_release(&g.pool, slot);
     g.st.voices_ended++;
 }
@@ -103,6 +112,7 @@ static int acquire_voice(const PlatPlayParams* params, PlatVoice* handle)
     int slot = plat_voicepool_acquire(&g.pool, params->priority, &h, &stolen);
     if (slot < 0) { g.st.voices_dropped++; return -1; }
     if (stolen) { g.st.voices_stolen++; g.st.voices_ended++; }
+    unbook_stream(&g.voices[slot]);                     /* a stolen stream voice gives its buffers back */
     memset(&g.voices[slot], 0, sizeof g.voices[slot]);
     g.voices[slot].params = *params;
     g.st.voices_started++;
@@ -158,14 +168,18 @@ PlatSound plat_audio_sound_create(const void* data, size_t bytes, const PlatSoun
     if (!data || !desc) { g.st.sounds_rejected++; g.st.last_reject = PLAT_SND_ERR_SIZE; return PLAT_SOUND_NONE; }
     PlatSoundCheck c = plat_sound_validate(desc, bytes);
     if (c != PLAT_SND_OK) { g.st.sounds_rejected++; g.st.last_reject = c; return PLAT_SOUND_NONE; }
+    size_t need = plat_sound_bytes_needed(desc);
+    if (!plat_mem_acquire(PLAT_MEM_AUDIO, need)) { g.st.sounds_rejected++; g.st.last_reject = PLAT_SND_ERR_SIZE; return PLAT_SOUND_NONE; }   /* over budget */
     for (int i = 0; i < HOST_MAX_SOUNDS; i++) {
         if (!g.sounds[i].used) {
             g.sounds[i].used = true;
+            g.sounds[i].bytes = need;
             g.sounds[i].desc = *desc;
             g.st.sounds_created++;
             return (PlatSound)(i + 1);
         }
     }
+    plat_mem_release(PLAT_MEM_AUDIO, need);
     g.st.sounds_rejected++;                                              /* sound table full */
     return PLAT_SOUND_NONE;
 }
@@ -178,6 +192,7 @@ void plat_audio_sound_destroy(PlatSound s)
     for (int slot = 0; slot < HOST_MAX_VOICES; slot++)
         if (g.pool.active[slot] && !g.voices[slot].stream && g.voices[slot].sound == idx) finish(slot);
     g.sounds[idx].used = false;
+    plat_mem_release(PLAT_MEM_AUDIO, g.sounds[idx].bytes);
 }
 
 /* ----------------------------------------------------------------- voices */
@@ -228,6 +243,8 @@ PlatVoice plat_audio_stream_start(const PlatSoundDesc* desc, PlatStreamRead read
     if (slot < 0) return PLAT_VOICE_NONE;
 
     HostVoice* v = &g.voices[slot];
+    if (!plat_mem_acquire(PLAT_MEM_AUDIO, HOST_STREAM_BOOK)) { finish(slot); g.st.voices_started--; return PLAT_VOICE_NONE; }   /* over budget */
+    v->booked = true;
     v->stream = true;
     v->sdesc = fmt;
     v->read = read;

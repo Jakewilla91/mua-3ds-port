@@ -9,6 +9,7 @@
 #include "shader_n3ds.h"
 #include "gfx_n3ds.h"
 #include "audio_n3ds.h"
+#include "platform/membudget.h"
 #include <3ds.h>
 #include <citro3d.h>
 #include <stdarg.h>
@@ -53,6 +54,16 @@ static void delete_targets(void)
 {
     if (g_top)    { C3D_RenderTargetDelete(g_top);    g_top = NULL; }
     if (g_bottom) { C3D_RenderTargetDelete(g_bottom); g_bottom = NULL; }
+    for (int i = 0; i < 2; i++)
+        if (g_target_booked[i]) { plat_mem_release(PLAT_MEM_TARGET, g_target_booked[i]); g_target_booked[i] = 0; }
+}
+
+void plat_mem_log_report(const char* label)
+{
+    char buf[1024];
+    plat_mem_format_report(buf, sizeof buf);
+    plat_log("memory (%s): system free: linear %u, vram %u\n%s", label ? label : "report",
+             (unsigned)linearSpaceFree(), (unsigned)vramSpaceFree(), buf);
 }
 
 /* Tears down the GPU side (render targets, citro3d). gfx itself stays up so a text console
@@ -88,13 +99,25 @@ void plat_fatal(const char* msg)
 /* A render target is RGBA8 colour + a depth buffer in VRAM. If the 24-bit depth buffer
  * does not fit, retry with 16-bit depth (less precision, logged) instead of giving up.
  * Returns NULL only when even that fails. */
+static size_t g_target_booked[2];                     /* [0] top, [1] bottom: VRAM booked in platform/membudget.h */
 static C3D_RenderTarget* create_target(const char* name, int w, int h)
 {
-    C3D_RenderTarget* t = C3D_RenderTargetCreate(w, h, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
-    if (t) return t;
+    int which = w == 240 && h == 320;
+    size_t px = (size_t)w * (size_t)h;
+    C3D_RenderTarget* t = NULL;
+    if (plat_mem_acquire(PLAT_MEM_TARGET, px * 8)) {
+        g_target_booked[which] = px * 8;
+        t = C3D_RenderTargetCreate(w, h, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+        if (t) return t;
+        plat_mem_release(PLAT_MEM_TARGET, px * 8); g_target_booked[which] = 0;
+    }
     plat_log("plat_init: %s target %dx%d with 24-bit depth failed (vram free %u), trying 16-bit depth",
              name, w, h, (unsigned)vramSpaceFree());
-    t = C3D_RenderTargetCreate(w, h, GPU_RB_RGBA8, GPU_RB_DEPTH16);
+    if (plat_mem_acquire(PLAT_MEM_TARGET, px * 6)) {
+        g_target_booked[which] = px * 6;
+        t = C3D_RenderTargetCreate(w, h, GPU_RB_RGBA8, GPU_RB_DEPTH16);
+        if (!t) { plat_mem_release(PLAT_MEM_TARGET, px * 6); g_target_booked[which] = 0; }
+    }
     if (!t) plat_log("plat_init: %s target %dx%d with 16-bit depth failed too (vram free %u)",
                      name, w, h, (unsigned)vramSpaceFree());
     return t;
@@ -153,12 +176,14 @@ bool plat_init(void)
     APT_CheckNew3DS(&g_is_new3ds);
     if (g_is_new3ds) osSetSpeedupEnable(true);   /* 804 MHz */
     plat_log("plat_init: done (linear free %u, vram free %u)", (unsigned)linearSpaceFree(), (unsigned)vramSpaceFree());
+    plat_mem_log_report("after init");
     /* TODO: vertex attribute layout, TEV/combiner defaults. */
     return true;
 }
 
 void plat_shutdown(void)
 {
+    plat_mem_log_report("at shutdown, before teardown");
     plat_netpad_stop();
     plat_netio_shutdown();
     if (g_ndsp_up) { ndspExit(); g_ndsp_up = false; }

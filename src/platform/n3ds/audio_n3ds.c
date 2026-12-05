@@ -23,6 +23,7 @@
 #include "platform/audiocommon.h"
 #include "platform/platform.h"     /* plat_log */
 #include "audio_n3ds.h"
+#include "platform/membudget.h"
 #include <3ds.h>
 #include <string.h>
 
@@ -150,7 +151,7 @@ static void hw_stop(int slot)
     Voice* v = &g.voices[slot];
     ndspChnWaveBufClear(slot);
     ndspChnReset(slot);
-    if (v->chunks) { linearFree(v->chunks); v->chunks = NULL; }
+    if (v->chunks) { linearFree(v->chunks); v->chunks = NULL; plat_mem_release(PLAT_MEM_AUDIO, (size_t)STREAM_BUFS * STREAM_CHUNK); }
 }
 
 static void finish(int slot)
@@ -196,8 +197,9 @@ PlatSound plat_audio_sound_create(const void* data, size_t bytes, const PlatSoun
     size_t need = plat_sound_bytes_needed(desc);
     for (int i = 0; i < N3DS_MAX_SOUNDS; i++) {
         if (g.sounds[i].used) continue;
+        if (!plat_mem_acquire(PLAT_MEM_AUDIO, need)) return PLAT_SOUND_NONE;       /* over the memory budget */
         void* mem = linearAlloc(need);                                /* [E] */
-        if (!mem) return PLAT_SOUND_NONE;
+        if (!mem) { plat_mem_release(PLAT_MEM_AUDIO, need); return PLAT_SOUND_NONE; }
         memcpy(mem, data, need);
         DSP_FlushDataCache(mem, (u32)need);
         g.sounds[i].used = true;
@@ -217,6 +219,7 @@ void plat_audio_sound_destroy(PlatSound s)
     for (int slot = 0; slot < N3DS_VOICES; slot++)
         if (g.pool.active[slot] && !g.voices[slot].stream && g.voices[slot].sound == idx) finish(slot);
     linearFree(g.sounds[idx].data);
+    plat_mem_release(PLAT_MEM_AUDIO, g.sounds[idx].bytes);
     memset(&g.sounds[idx], 0, sizeof g.sounds[idx]);
 }
 
@@ -336,8 +339,9 @@ PlatVoice plat_audio_stream_start(const PlatSoundDesc* desc, PlatStreamRead read
     if (slot < 0) return PLAT_VOICE_NONE;
 
     Voice* v = &g.voices[slot];
+    if (!plat_mem_acquire(PLAT_MEM_AUDIO, (size_t)STREAM_BUFS * STREAM_CHUNK)) { plat_voicepool_release(&g.pool, slot); return PLAT_VOICE_NONE; }
     v->chunks = (uint8_t*)linearAlloc((size_t)STREAM_BUFS * STREAM_CHUNK);
-    if (!v->chunks) { plat_voicepool_release(&g.pool, slot); return PLAT_VOICE_NONE; }
+    if (!v->chunks) { plat_mem_release(PLAT_MEM_AUDIO, (size_t)STREAM_BUFS * STREAM_CHUNK); plat_voicepool_release(&g.pool, slot); return PLAT_VOICE_NONE; }
     v->stream = true;
     v->sdesc = fmt;
     v->read = read;
