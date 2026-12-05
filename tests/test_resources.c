@@ -3,6 +3,7 @@
  * or breaking later creations. Uses the host backend's fault injection. */
 #include "game.h"
 #include "platform/platform.h"
+#include "platform/membudget.h"
 #include "host_gfx.h"
 #include "gfx_probe.h"
 #include <stdio.h>

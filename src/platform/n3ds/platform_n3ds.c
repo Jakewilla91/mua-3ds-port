@@ -50,6 +50,7 @@ void plat_log(const char* fmt, ...)
  * only undoes what exists and never runs twice. */
 static bool g_gfx_up, g_c3d_up, g_ndsp_up, g_romfs_up;
 
+static size_t g_target_booked[2];                     /* [0] top, [1] bottom: VRAM booked in platform/membudget.h */
 static void delete_targets(void)
 {
     if (g_top)    { C3D_RenderTargetDelete(g_top);    g_top = NULL; }
@@ -99,7 +100,6 @@ void plat_fatal(const char* msg)
 /* A render target is RGBA8 colour + a depth buffer in VRAM. If the 24-bit depth buffer
  * does not fit, retry with 16-bit depth (less precision, logged) instead of giving up.
  * Returns NULL only when even that fails. */
-static size_t g_target_booked[2];                     /* [0] top, [1] bottom: VRAM booked in platform/membudget.h */
 static C3D_RenderTarget* create_target(const char* name, int w, int h)
 {
     int which = w == 240 && h == 320;
