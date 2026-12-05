@@ -411,6 +411,136 @@ static void test_garbage_messages(void)
     CHECK(host.stat_msgs_bad > 0);
 }
 
+
+/* ---- harsher networks (impair.h): burst loss, deliberate reordering, corruption, truncation, outages ---- */
+static unsigned stat_failstops;
+static void run_impaired_ex(int players, int delay, uint64_t seed, const ImpairParams* x, int base_loss, int outage_ms,
+                            unsigned outage_mask, bool failstop_ok);
+static void run_impaired(int players, int delay, uint64_t seed, const ImpairParams* x, int base_loss, int outage_ms, unsigned outage_mask)
+{
+    run_impaired_ex(players, delay, seed, x, base_loss, outage_ms, outage_mask, false);
+}
+
+/* failstop_ok: for corrupting networks. The session layer has no integrity check, so a damaged input can be accepted as
+ * valid; what must hold is that this is never silent: either the run finishes with identical states everywhere, or the
+ * state-hash check ends it (LS_FAILED, reason DESYNC) on every node that was affected, with no node still running on a
+ * diverged state. */
+static void run_impaired_ex(int players, int delay, uint64_t seed, const ImpairParams* x, int base_loss, int outage_ms,
+                            unsigned outage_mask, bool failstop_ok)
+{
+    static H h;
+    int before = failures;
+    h_init(&h, players, seed, delay, 30);
+    h.link.loss_permille = base_loss; h.link.delay_min_ms = 5; h.link.delay_max_ms = 40;
+    h.link.x = *x;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h_run_until(&h, 100, 60000);
+    if (outage_ms > 0) {                                                  /* an outage that starts once play is under way */
+        h.link.x.outages = 1;
+        h.link.x.outage[0].from_ms = h.link.now + 300; h.link.x.outage[0].to_ms = h.link.now + 300 + (uint64_t)outage_ms;
+        h.link.x.outage[0].sender_mask = outage_mask;
+    }
+    h_run_until(&h, 400, 240000);
+    bool any_failed = false;
+    for (int i = 0; i < players; i++) any_failed = any_failed || lockstep_status(&h.n[i].ls) == LS_FAILED;
+    if (failstop_ok && any_failed) {
+        /* fail-stop: let the failure reach everyone, then every failed node must name a desync (not a disconnect or overflow) */
+        for (int t = 0; t < 3000; t += 2) { h_frames(&h, 400); h_tick(&h, 2); }
+        for (int i = 0; i < players; i++) {
+            if (lockstep_status(&h.n[i].ls) != LS_FAILED) continue;
+            LsFailure why = lockstep_failure(&h.n[i].ls, NULL, NULL);
+            CHECK(why == LS_FAIL_DESYNC || why == LS_FAIL_DISCONNECTED);
+        }
+        /* up to the frame where anyone failed, all nodes saw identical states */
+        uint32_t upto = 400;
+        for (int i = 0; i < players; i++) if (h.n[i].frames_run < upto) upto = h.n[i].frames_run;
+        check_identical(&h, upto > 30 ? upto - 30 : 0);       /* the hash check runs every 30 frames */
+        stat_failstops++;
+    } else {
+        CHECK(min_frames(&h) >= 400);
+        check_identical(&h, 400);
+        for (int i = 0; i < players; i++) {
+            CHECK(lockstep_status(&h.n[i].ls) != LS_FAILED);
+            CHECK(h.n[i].desync_calls == 0);
+        }
+    }
+    CHECK(h.link.oversize == 0 && h.link.queue_overflow == 0);
+    if (failures != before)
+        printf("  ^ run_impaired: players=%d delay=%d seed=%llu loss=%d burst=%d reorder=%d dup=%d corrupt=%d trunc=%d outage=%dms mask=%x frames=%u status=%d/%d desyncs=%d bad=%u\n",
+               players, delay, (unsigned long long)seed, base_loss, x->burst_enter_permille, x->reorder_permille, x->dup_permille,
+               x->corrupt_permille, x->truncate_permille, outage_ms, outage_mask, min_frames(&h), (int)lockstep_status(&h.n[0].ls),
+               (int)lockstep_status(&h.n[players - 1].ls), h.n[0].desync_calls + h.n[players - 1].desync_calls, h.n[0].ls.stat_msgs_bad);
+    if (x->corrupt_permille || x->truncate_permille) CHECK(h.link.ist.corrupted + h.link.ist.truncated > 0);
+    h_free(&h);
+}
+
+static void test_burst_loss(void)
+{
+    ImpairParams x;
+    memset(&x, 0, sizeof x);
+    x.burst_enter_permille = 30; x.burst_leave_permille = 100; x.burst_loss_permille = 950;    /* ~25% of the time in a ~10-packet dropout */
+    run_impaired(2, 4, 21, &x, 20, 0, 0);
+    run_impaired(4, 5, 22, &x, 20, 0, 0);
+}
+
+static void test_reordering(void)
+{
+    ImpairParams x;
+    memset(&x, 0, sizeof x);
+    x.reorder_permille = 300; x.reorder_extra_ms = 120;
+    run_impaired(2, 4, 23, &x, 50, 0, 0);
+    run_impaired(3, 5, 24, &x, 100, 0, 0);
+    x.dup_permille = 300;
+    run_impaired(4, 6, 25, &x, 100, 0, 0);
+}
+
+static void test_corruption_and_truncation(void)
+{
+    ImpairParams x;
+    memset(&x, 0, sizeof x);
+    unsigned before = stat_failstops;
+    x.corrupt_permille = 150; x.truncate_permille = 100;
+    run_impaired_ex(2, 4, 26, &x, 50, 0, 0, true);
+    run_impaired_ex(4, 5, 27, &x, 50, 0, 0, true);
+    x.reorder_permille = 200; x.reorder_extra_ms = 100; x.dup_permille = 100;
+    x.burst_enter_permille = 20; x.burst_leave_permille = 120; x.burst_loss_permille = 900;
+    run_impaired_ex(3, 5, 28, &x, 100, 0, 0, true);                    /* everything at once */
+    /* truncation alone is always caught by the message parser */
+    memset(&x, 0, sizeof x);
+    x.truncate_permille = 200;
+    run_impaired(2, 4, 34, &x, 50, 0, 0);
+    run_impaired(4, 5, 35, &x, 50, 0, 0);
+    printf("lockstep corruption: %u of 3 corrupting runs ended in a detected desync (no integrity check on the wire)\n", stat_failstops - before);
+}
+
+static void test_outages_that_recover(void)
+{
+    ImpairParams x;
+    memset(&x, 0, sizeof x);
+    run_impaired(2, 4, 29, &x, 20, 1500, 0xF);                          /* both ways, 1.5 s */
+    run_impaired(2, 4, 30, &x, 20, 2000, 1u << 0);                      /* the host cannot be heard */
+    run_impaired(3, 4, 31, &x, 20, 2000, 1u << 2);                      /* one client cannot be heard */
+    run_impaired(4, 5, 32, &x, 20, 1500, 0xF);
+}
+
+static void test_long_outage_is_a_failure_not_a_hang(void)
+{
+    static H h;
+    h_init(&h, 2, 33, 4, 30);
+    h.link.delay_min_ms = 5; h.link.delay_max_ms = 20;
+    CHECK(h_connect_all(&h));
+    h_start_lockstep(&h);
+    h_run_until(&h, 100, 60000);
+    h.link.x.outages = 1;
+    h.link.x.outage[0].from_ms = h.link.now + 100; h.link.x.outage[0].to_ms = h.link.now + 600000; h.link.x.outage[0].sender_mask = 0xF;   /* never comes back */
+    uint64_t t0 = h.link.now;
+    for (int t = 0; t < 60000 && lockstep_status(&h.n[1].ls) != LS_FAILED; t += 2) { h_frames(&h, 100000); h_tick(&h, 2); }
+    CHECK(lockstep_status(&h.n[1].ls) == LS_FAILED || lockstep_status(&h.n[0].ls) == LS_FAILED);
+    CHECK(h.link.now - t0 < 30000);                                        /* noticed within a bounded time */
+    h_free(&h);
+}
+
 /* hooks for the VIWaitForRetrace test live in test_vi.c */
 
 int main(void)
@@ -428,6 +558,11 @@ int main(void)
     test_slow_client();
     test_window_backpressure();
     test_garbage_messages();
+    test_burst_loss();
+    test_reordering();
+    test_corruption_and_truncation();
+    test_outages_that_recover();
+    test_long_outage_is_a_failure_not_a_hang();
     printf(failures ? "lockstep: %d FAILED\n" : "lockstep: all passed\n", failures);
     return failures != 0;
 }

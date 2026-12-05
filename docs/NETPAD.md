@@ -39,3 +39,23 @@ While player 2 holds A the top screen's background turns red; player 3 green; pl
 - Verified (host tests, loopback UDP): packet codec, config parser, host and client logic, timeout, stale and
   wrong-source handling, sequence wrap-around.
 - NOT run anywhere: `src/platform/n3ds/netio_n3ds.c` (socInit, sockets) in Azahar or on hardware.
+
+## Behavior under a bad network (tests/test_netpad_lossy.c)
+
+Run on a simulated network with virtual time (`tests/netio_sim.c`, impairment model in `tests/impair.h`: independent and bursty loss,
+duplication, jitter, deliberate reordering, corruption, truncation, scheduled one-way or two-way outages). Measured, not assumed:
+
+- **State never goes backwards or ahead**, at 20% loss + 20% duplication + 20% reordering + burst dropouts: the host's view of a
+  remote pad is monotonic in the sequence number, and every datagram that arrives is counted exactly once (ok / stale / bad / wrong source).
+- **Short presses are the weak spot.** A press survives unless every packet carrying it is lost: at 30% loss with jitter a one-frame press
+  is seen 66% of the time, a 3-frame press 96%, a 10-frame press 100%. Jitter larger than a frame is enough on its own: with NO loss and
+  25 ms jitter a one-frame press is seen only 93% of the time, because the press and the release behind it can swap places and the late
+  press is dropped as stale. With steady delay and no loss it is 100%. (Fix, if it matters: send the last few frames' `down` edges in every
+  packet.)
+- **No integrity check on the wire.** With 30% of datagrams corrupted and 10% truncated, truncated ones are never accepted, and every
+  accepted pad state stays inside the valid ranges, but 14% of the corrupted datagrams (165 of 1168) still decoded and were accepted with
+  wrong contents (a flipped bit in a button or stick byte is still a valid packet). On a real network UDP's own checksum catches almost
+  all of this; the test shows what the application layer does NOT catch.
+- **Outage and reconnect:** a slot times out to neutral input after `PLAT_NETPAD_TIMEOUT_MS`, comes back by itself when packets return,
+  and a held button is reported as newly pressed again after the reconnect. While the real player is silent the slot is free, so another
+  sender can take it (unauthenticated, as documented above).

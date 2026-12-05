@@ -2,11 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-uint32_t sim_rand(SimLink* l)
-{
-    l->rng ^= l->rng << 13; l->rng ^= l->rng >> 7; l->rng ^= l->rng << 17;
-    return (uint32_t)(l->rng >> 16);
-}
+uint32_t sim_rand(SimLink* l) { return impair_rand(&l->rng); }
 
 void sim_init(SimLink* l, uint64_t seed)
 {
@@ -27,10 +23,8 @@ void sim_attach(SimLink* l, NetAddr addr, NetEndpoint* ep)
     }
 }
 
-static void enqueue(SimLink* l, const NetAddr* from, const NetAddr* to, const uint8_t* d, size_t n)
+static void enqueue(SimLink* l, const NetAddr* from, const NetAddr* to, const uint8_t* d, size_t n, int delay)
 {
-    int delay = l->delay_min_ms;
-    if (l->delay_max_ms > l->delay_min_ms) delay += (int)(sim_rand(l) % (uint32_t)(l->delay_max_ms - l->delay_min_ms + 1));
     for (int i = 0; i < SIM_QUEUE; i++) {
         SimFlight* f = &l->q[i];
         if (f->used) continue;
@@ -49,15 +43,22 @@ void sim_send(void* io_user, const NetAddr* to, const uint8_t* d, size_t n)
     l->sent++;
     if (n > l->max_len) l->max_len = n;
     if (n > NET_MAX_DATAGRAM) { l->oversize++; return; }
-    bool drop = l->blackhole || (int)(sim_rand(l) % 1000) < l->loss_permille;
+    ImpairParams p = l->x;
+    p.loss_permille = l->loss_permille; p.dup_permille = l->dup_permille;
+    p.delay_min_ms = l->delay_min_ms; p.delay_max_ms = l->delay_max_ms; p.blackhole = l->blackhole;
+    unsigned sender = 0;
+    for (int i = 0; i < SIM_MAX_EPS; i++)
+        if (l->eps[i].used && l->eps[i].addr.ip == port->self.ip && l->eps[i].addr.port == port->self.port) sender = (unsigned)i;
+    ImpairOut o;
+    impair_apply(&p, &l->ist, &l->rng, sender, l->now, d, n, &o);
     if (l->record && l->record_count < SIM_RECORD) {
         SimRecord* r = &l->record[l->record_count++];
-        r->from = port->self; r->to = *to; r->len = (uint16_t)n; r->dropped = drop;
+        r->from = port->self; r->to = *to; r->len = (uint16_t)n; r->dropped = o.count == 0;
         memcpy(r->data, d, n);
     }
-    if (drop) { l->dropped++; return; }
-    enqueue(l, &port->self, to, d, n);
-    if ((int)(sim_rand(l) % 1000) < l->dup_permille) { l->duplicated++; enqueue(l, &port->self, to, d, n); }
+    if (o.count == 0) { l->dropped++; return; }
+    if (o.count == 2) l->duplicated++;
+    for (int k = 0; k < o.count; k++) enqueue(l, &port->self, to, o.d[k].data, o.d[k].len, o.d[k].delay_ms);
 }
 
 void sim_pump(SimLink* l)

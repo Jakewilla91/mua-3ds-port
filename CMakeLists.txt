@@ -103,15 +103,19 @@ add_executable(test_netpad tests/test_netpad.c src/platform/host/netio_host.c)
 target_link_libraries(test_netpad PRIVATE mua_common)
 add_test(NAME netpad COMMAND test_netpad)
 
-add_executable(test_net_session tests/test_net_session.c tests/simlink.c)
+add_executable(test_netpad_lossy tests/test_netpad_lossy.c tests/netio_sim.c tests/impair.c)
+target_link_libraries(test_netpad_lossy PRIVATE mua_common)
+add_test(NAME netpad_lossy COMMAND test_netpad_lossy)
+
+add_executable(test_net_session tests/test_net_session.c tests/simlink.c tests/impair.c)
 target_link_libraries(test_net_session PRIVATE mua_common)
 add_test(NAME net_session COMMAND test_net_session)
 
-add_executable(test_lockstep tests/test_lockstep.c tests/simlink.c)
+add_executable(test_lockstep tests/test_lockstep.c tests/simlink.c tests/impair.c)
 target_link_libraries(test_lockstep PRIVATE mua_common)
 add_test(NAME lockstep COMMAND test_lockstep)
 
-add_executable(test_vi tests/test_vi.c tests/simlink.c src/platform/host/netio_host.c)
+add_executable(test_vi tests/test_vi.c tests/simlink.c tests/impair.c src/platform/host/netio_host.c)
 target_link_libraries(test_vi PRIVATE mua_common)
 add_test(NAME vi COMMAND test_vi)
 

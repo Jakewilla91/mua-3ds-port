@@ -2,9 +2,11 @@
 #define SIMLINK_H
 
 /* Deterministic simulated network for testing the net layer: loss, duplication, delay and jitter (which
- * reorders), a blackhole switch, and a record of everything sent. Time is driven by the caller. */
+ * reorders), a blackhole switch, burst loss, deliberate reordering, corruption, truncation and scheduled outages
+ * (impair.h), and a record of everything sent. Time is driven by the caller. */
 
 #include "net/session.h"
+#include "impair.h"
 
 #define SIM_MAX_EPS    4
 #define SIM_QUEUE      2048
@@ -32,6 +34,9 @@ typedef struct {
     int      loss_permille, dup_permille;
     int      delay_min_ms, delay_max_ms;
     bool     blackhole;
+    ImpairParams x;                    /* burst loss, reordering, corruption, truncation, outages (impair.h); the five fields above
+                                        * are the legacy ones and win over the same fields inside x */
+    ImpairState  ist;
     struct { NetAddr addr; NetEndpoint* ep; bool used; } eps[SIM_MAX_EPS];
     SimFlight q[SIM_QUEUE];
     uint32_t  order;
