@@ -42,6 +42,14 @@
  *                    left pair (squared)
  *  row 3             lit checker-textured spheres tinted orange (1, .8, .5), brightest toward the upper right;
  *                    the right two are pulled about a third of the way toward blue-gray by fog
+ *
+ * Screen copy page (gfx_probe_render_copy, press A four times). Left: the 8-pixel checker, 128x128, at the
+ * top-left corner of the screen (red cell top-left), with a red-to-blue ramp bar (48x32, bright top strip) over
+ * its lower right. Right, top: a copy of exactly that 128x128 square, drawn back at 1:1. It must be IDENTICAL to
+ * the left square: same orientation (red cell top-left, bar lower right, not rotated or mirrored), same colors,
+ * no shifted or doubled rows. Right, bottom: a 64x64 copy of the LOWER-RIGHT quarter of the left square (the
+ * part of the screen at x 64..128, y 64..128): it shows that quarter, so the bar's upper left part and the
+ * checker cells around it. A red bar along the bottom edge means a copy was refused.
  */
 
 #include "gfx_probe.h"
@@ -58,7 +66,8 @@ typedef struct { float pos[3]; float nrm[3]; float uv[2]; uint8_t color[4]; } PV
 #define SPH_IDX   (SPH_LAT * SPH_LON * 6)
 
 static PlatMesh    g_sphere, g_sphere_hue, g_quad;
-static PlatTexture g_checker, g_gradient;
+static PlatTexture g_checker, g_gradient, g_copy_a, g_copy_b;
+static int         g_copy_failures;   /* plat_gfx_copy_screen_to_texture calls that returned false on the copy page */
 static int         g_rejected;      /* combiner programs the backend refused */
 static int         g_failed;
 static PlatRenderState g_rs;
@@ -183,7 +192,14 @@ bool gfx_probe_init(void)
                          ? plat_gfx_texture_create(gt, 32, 32, PLAT_TEX_RGBA8, &repeat) : PLAT_TEXTURE_NONE;
     }
 
-    g_failed = (g_sphere == PLAT_MESH_NONE) + (g_sphere_hue == PLAT_MESH_NONE) + (g_quad == PLAT_MESH_NONE) +
+    {   /* destinations of the screen-copy page: 128x128 and 64x64, contents irrelevant until copied into */
+        static uint8_t blank[128 * 128 * 4];
+        PlatSampler clamp = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
+        g_copy_a = plat_gfx_texture_create(blank, 128, 128, PLAT_TEX_RGBA8, &clamp);
+        g_copy_b = plat_gfx_texture_create(blank, 64, 64, PLAT_TEX_RGBA8, &clamp);
+    }
+
+    g_failed = (g_copy_a == PLAT_TEXTURE_NONE) + (g_copy_b == PLAT_TEXTURE_NONE) + (g_sphere == PLAT_MESH_NONE) + (g_sphere_hue == PLAT_MESH_NONE) + (g_quad == PLAT_MESH_NONE) +
                (g_checker == PLAT_TEXTURE_NONE) + (g_gradient == PLAT_TEXTURE_NONE);
     plat_gfx_default_render_state(&g_rs);
     g_rs.blend_enable = false;
@@ -197,10 +213,13 @@ void gfx_probe_shutdown(void)
     plat_gfx_mesh_destroy(g_quad);       g_quad = PLAT_MESH_NONE;
     plat_gfx_texture_destroy(g_checker); g_checker = PLAT_TEXTURE_NONE;
     plat_gfx_texture_destroy(g_gradient); g_gradient = PLAT_TEXTURE_NONE;
+    plat_gfx_texture_destroy(g_copy_a);  g_copy_a = PLAT_TEXTURE_NONE;
+    plat_gfx_texture_destroy(g_copy_b);  g_copy_b = PLAT_TEXTURE_NONE;
 }
 
 int gfx_probe_failed_resources(void) { return g_failed; }
 int gfx_probe_rejected_combiners(void) { return g_rejected; }
+int gfx_probe_copy_failures(void) { return g_copy_failures; }
 
 /* ---- helpers ---- */
 #define T PLAT_TEV_TEXTURE
@@ -495,4 +514,54 @@ void gfx_probe_render_multipass(float t)
     plat_gfx_bind_texture(0, g_checker, NULL);
     PlatCombinerStage mod = st(ch(Z, T, R, Z), ch(Z, T, R, Z), 0);
     combiner(&mod, 1);
+}
+
+/* ---- page 4: screen copy ---- */
+
+/* Draw the unit quad as a rectangle of the 320x240 landscape bottom screen: x, y_down = top-left corner in pixels. */
+static void rect_px(float x, float y_down, float w, float h)
+{
+    float m[16] = { w, 0, 0, 0,   0, h, 0, 0,   0, 0, 1, 0,   x + w * 0.5f, 240.0f - y_down - h * 0.5f, -0.5f, 1 };
+    plat_gfx_set_modelview(m);
+    plat_gfx_draw(g_quad);
+}
+
+void gfx_probe_render_copy(float t)
+{
+    (void)t;
+    const float proj[16] = { 2.0f / 320.0f, 0, 0, 0,   0, 2.0f / 240.0f, 0, 0,   0, 0, 1, 0,   -1, -1, 0, 1 };
+    plat_gfx_set_projection(proj);
+    PlatRenderState rs;
+    plat_gfx_default_render_state(&rs);
+    rs.depth_test = false; rs.depth_write = false; rs.cull = PLAT_CULL_NONE;
+    plat_gfx_set_render_state(&rs);
+    PlatFog nofog = { PLAT_FOG_NONE, 0, 0, 0, 0 };
+    plat_gfx_set_fog(&nofog);
+    PlatLightState off;
+    memset(&off, 0, sizeof off);
+    plat_gfx_set_lighting(&off);
+
+    PlatCombinerStage rep = st(ch(T, Z, Z, Z), ch(T, Z, Z, Z), 0);     /* texture only: no tint, so copies compare exactly */
+    combiner(&rep, 1);
+
+    /* the scene: a 128x128 checker at the top-left corner with a ramp bar on top of it, lower right of its middle */
+    plat_gfx_bind_texture(0, g_checker, NULL);
+    rect_px(0, 0, 128, 128);
+    plat_gfx_bind_texture(0, g_gradient, NULL);
+    rect_px(64, 80, 48, 32);
+
+    /* the copies */
+    bool ok_a = plat_gfx_copy_screen_to_texture(g_copy_a, 0, 0, 128, 128);
+    bool ok_b = plat_gfx_copy_screen_to_texture(g_copy_b, 64, 64, 64, 64);
+    g_copy_failures += !ok_a + !ok_b;
+
+    /* shown on the right: A at (176, 8), B at (176, 152) */
+    if (ok_a) { plat_gfx_bind_texture(0, g_copy_a, NULL); rect_px(176, 8, 128, 128); }
+    if (ok_b) { plat_gfx_bind_texture(0, g_copy_b, NULL); rect_px(176, 152, 64, 64); }
+    if (!ok_a || !ok_b) {                                              /* red bar along the bottom: a copy was refused */
+        PlatCombinerStage red = st(ch(K, Z, Z, Z), ch(K, Z, Z, Z), 0);
+        red.konst_color[0] = 1; red.konst_color[3] = 1;
+        combiner(&red, 1);
+        rect_px(0, 232, 320, 8);
+    }
 }

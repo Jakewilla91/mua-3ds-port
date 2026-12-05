@@ -85,9 +85,15 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
                                     PlatTexFormat fmt, const PlatSampler* sampler);
 void        plat_gfx_texture_destroy(PlatTexture t);
 
-/* GX_CopyTex equivalent: capture the current screen's color buffer into a
- * texture (used for reflections, screen effects, blur). Returns false if
- * the backend cannot do it. */
+/* GX_CopyTex equivalent: capture a rectangle of the current screen's color buffer (everything drawn to it so far
+ * this frame) into a texture, for reflections, screen effects, blur. Contract (platform/screencopy.h):
+ *   - dst is a live RGBA8 texture of exactly w x h;
+ *   - x, y, w, h are multiples of 8, w and h are 8..256;
+ *   - the rectangle is inside the screen (landscape 400x240 top, 320x240 bottom), origin top-left, y down;
+ *   - called after plat_gfx_begin_screen.
+ * Returns false (nothing copied) if any of that is violated or the backend lacks the offscreen memory. On the 3DS the
+ * copy is queued with the frame, so draws after the call see the new texture. The call replaces and restores the
+ * draw state it uses (matrices, lighting, combiner, bindings, render state, fog, viewport, scissor). */
 bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h);
 
 /* ------------------------------------------------------------------ */

@@ -18,7 +18,7 @@ your installed devkitPro / citro3d headers before relying on any of them.
 | Lights | 8 hardware lights | 8 lights, LUT-based | `PlatLightState` | Per-vertex lighting in the vertex shader (point + directional, attenuation, ambient, material from vertex or register). Spot cones, specular and GX's other lighting modes are NOT done |
 | Fog | GX fog modes | LUT-based fog | `PlatFog` | Lookup table rebuilt from type/start/end/density and the current projection (see below) |
 | Alpha test / blend / depth | GX equivalents | citro3d equivalents | `PlatRenderState` | Implemented as direct table mapping in `gfx_n3ds.c` |
-| EFB copy to texture | `GX_CopyTex` | render-to-texture | `plat_gfx_copy_screen_to_texture` | TODO; some effects (reflections, blur) may be cut |
+| EFB copy to texture | `GX_CopyTex` | render-to-texture | `plat_gfx_copy_screen_to_texture` | implemented, never run (see Screen copy below) |
 | Screens | 640x480 (or 16:9) | 400x240 top, 320x240 bottom, 3D | `PlatScreen`, `plat_gfx_set_stereo` | HUD redesign; framebuffers are rotated 90 degrees, so viewport and scissor swap axes |
 
 ## Biggest risks, in order
@@ -122,3 +122,22 @@ pass draws into the real screen with the game's blend, depth, alpha test, fog an
 - Fog: depth convention (0 = near, matching `C3D_DepthMap(true, 1, 1)`), table layout and entry-to-depth mapping.
 - The 512 KB linear-heap reserve is a guess.
 - picasso accepting the shader exactly as written (CI assembles it; semantics are untested).
+
+## Screen copy (`plat_gfx_copy_screen_to_texture`)
+
+Contract: `include/platform/gfx.h` (RGBA8 destination of exactly w x h, x/y/w/h multiples of 8, w/h at most 256, rectangle inside
+the screen, origin top-left). The host backend validates it with the same function (`platform/screencopy.h`) and counts refusals.
+
+The screen buffer is rotated, tiled, 240 wide: not samplable. Three steps, all queued with the frame:
+1. `C3D_SyncTextureCopy` of the whole buffer into pass target 0 (a raw copy that converts the row pitch, 30 tiles to 32; placed in the
+   LAST rows so that window y matches the texture's, as multipass reads it);
+2. one quad drawn into pass target 1 (identity matrices, no lighting/fog/depth, texture-only combiner, nearest) whose texture
+   coordinates undo the rotation and pick the rectangle (`plat_screencopy_uv`, tested against the shader's (x, y) -> (y, -x));
+3. `C3D_SyncTextureCopy` of the tile-aligned rows of target 1 that hold the result into the destination texture.
+The call then restores target, viewport, scissor, render state, fog, bindings, program, matrices and lighting. Each of the two copies
+splits the frame once (an extra command-list submission).
+
+UNVERIFIED (nothing here has run on any GPU or emulator): the `TextureCopy` flag value (`N3DS_COPY_FLAGS`) and the width/gap encoding
+(16-byte units, assumed), that the GPU sees the copied data without an explicit cache flush, the row order (shared with the multipass
+`N3DS_PASS_FLIP_V` assumption: if the probe shows the copy upside down or from the wrong rows, flip that macro), and
+that the destination being in linear memory is fine for a copy written by the PPF. Probe: page 5 (press A four times).

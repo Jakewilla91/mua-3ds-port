@@ -51,6 +51,7 @@ in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in 
   - *Compiled in CI, never run anywhere:* per-vertex lighting, texture matrices, fog table, the lowered combiner
     (registers, buffer, KONST constants, alpha operands), the 5-attribute vertex format and its shader, the resource
     failure paths in `plat_init`, the SOC sockets. Probe: bottom-screen page 3 (press A twice); multipass: page 4 (press A three times).
+    *Written, host-tested, never run anywhere:* `plat_gfx_copy_screen_to_texture` (three queued steps, see `docs/GFX_MAPPING.md`) and its probe, bottom-screen page 5 (press A four times; the expected look is in the header of `src/game/gfx_probe.c`).
   - *Seen working in Azahar, second round (reported by the project owner):* probe page 3 after the sphere winding fix
     (lit spheres, fog, checker quads), and probe page 4: every single-pass / multipass pair matched. Page 4 had no
     description of its absolute look at first; the expected look is written in the header of `src/game/gfx_probe.c`
@@ -58,7 +59,7 @@ in and loaded by `src/platform/n3ds/shader_n3ds.c`. Add a shader by dropping in 
   - *Still unverified even in Azahar:* the projection rotation with a real perspective matrix, viewport/scissor
     rotation, tiled layouts beyond the probe formats, and everything on real hardware (Azahar's NDSP and GPU are not
     proof for a console).
-- **Not implemented in `gfx_n3ds.c`:** stereo, `plat_gfx_copy_screen_to_texture` (returns false), mipmaps, line/point
+- **Not implemented in `gfx_n3ds.c`:** stereo, mipmaps, line/point
   primitives. Combiner programs that do not fit one pass are run as several passes (`docs/GFX_MAPPING.md`, Multipass; never
   run on a GPU). Still rejected with an error: multiply-subtract, two unrelated constants in one stage, and programs that
   need two independent earlier results in one pass.

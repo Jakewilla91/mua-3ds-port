@@ -43,7 +43,7 @@ static PlatTexture g_fmt_tex[NUM_FMT_CELLS];
 static PlatMesh    g_fmt_mesh[NUM_FMT_CELLS];
 static PlatMesh    g_fmt_bg;
 static int         g_failed_resources;
-static int         g_page;      /* 0 = RGBA8 vs ETC1, 1 = format grid, 2 = lighting/fog/texmtx/KONST/registers, 3 = multipass pairs */
+static int         g_page;      /* 0 = RGBA8 vs ETC1, 1 = format grid, 2 = lighting/fog/texmtx/KONST/registers, 3 = multipass pairs, 4 = screen copy */
 
 
 typedef struct { float pos[3]; float uv[2]; uint8_t color[4]; } Vertex;
@@ -236,7 +236,7 @@ void game_update(float dt)
         if (plat_input_poll_player(pl, &rin) && (rin.held & BTN_A)) g_remote_tint |= 0x60u << (32 - 8 * pl);
     }
 
-    if (in.down & BTN_A) g_page = (g_page + 1) % 4;   /* bottom screen: pages 0..3 */
+    if (in.down & BTN_A) g_page = (g_page + 1) % 5;   /* bottom screen: pages 0..4 */
 
     audio_smoke_update(dt);
 }
@@ -257,7 +257,9 @@ void game_render(void)
     plat_gfx_begin_screen(SCREEN_BOTTOM);
     plat_gfx_clear(0x101018FFu);
     plat_gfx_set_render_state(&g_state);
-    if (g_page == 3) {
+    if (g_page == 4) {
+        gfx_probe_render_copy(g_time);
+    } else if (g_page == 3) {
         gfx_probe_render_multipass(g_time);
     } else if (g_page == 2) {
         gfx_probe_render(g_time);

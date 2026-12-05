@@ -20,6 +20,7 @@
 #include "platform/tevlower.h"
 #include "platform/tevpass.h"
 #include "platform/gfxfx.h"
+#include "platform/screencopy.h"
 #include "shader_n3ds.h"
 #include "gfx_n3ds.h"
 
@@ -167,9 +168,18 @@ void plat_gfx_set_viewport(int x, int y, int w, int h)
     g_vp[0] = y; g_vp[1] = x; g_vp[2] = h; g_vp[3] = w;
 }
 
+static struct { bool on; int x, y, w, h; } g_sc;     /* the scissor as the game set it (landscape), re-applied after a target switch */
+
+static void scissor_apply(void)
+{
+    if (!g_sc.on) { C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0); return; }
+    C3D_SetScissor(GPU_SCISSOR_NORMAL, (u32)g_sc.y, (u32)g_sc.x, (u32)(g_sc.y + g_sc.h), (u32)(g_sc.x + g_sc.w));
+}
+
 void plat_gfx_set_scissor(bool enable, int x, int y, int w, int h)
 {
     activate_target();
+    g_sc.on = enable; g_sc.x = x; g_sc.y = y; g_sc.w = w; g_sc.h = h;
     if (!enable) { C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0); return; }
     /* Same rotation as the viewport: left, top, right, bottom in framebuffer coordinates.
      * UNVERIFIED. */
@@ -249,9 +259,6 @@ void plat_gfx_texture_destroy(PlatTexture t)
     C3D_TexDelete(&g_tex[t - 1].tex);
     g_tex[t - 1].used = false;
 }
-
-bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h)
-{ (void)dst;(void)x;(void)y;(void)w;(void)h; /* TODO: render-to-texture via C3D_FrameBufTex */ return false; }
 
 typedef struct {
     bool        used;
@@ -443,17 +450,27 @@ void plat_gfx_set_fog(const PlatFog* fog)
     g_fog_dirty = true;
 }
 
+/* Kept so a screen copy (which draws with its own matrices and no lighting) can put them back. */
+static PlatLightUniforms g_lightu;
+static bool              g_lightu_set;
+static float             g_mv[16];
+static bool              g_mv_set;
+
 void plat_gfx_set_lighting(const PlatLightState* ls)
 {
     PlatLightState none;
     if (!ls) { memset(&none, 0, sizeof none); ls = &none; }
     PlatLightUniforms u;
     plat_light_pack(ls, &u);
+    g_lightu = u; g_lightu_set = true;
     n3ds_shader_set_lighting(&u);
 }
 
 void plat_gfx_set_modelview(const float m[16])
-{ n3ds_shader_set_modelview(m); }
+{
+    memcpy(g_mv, m, sizeof g_mv); g_mv_set = true;
+    n3ds_shader_set_modelview(m);
+}
 
 void plat_gfx_set_projection(const float m[16])
 {
@@ -637,8 +654,11 @@ static bool pass_targets_ensure(void)
     return true;
 }
 
+static void copy_quad_free(void);
+
 void n3ds_gfx_exit(void)
 {
+    copy_quad_free();
     for (int i = 0; i < 2; i++) pass_target_free(&g_pt[i]);
     g_pt_ready = false;
 }
@@ -708,6 +728,7 @@ static bool op_begin(void* ctx, int pass, int target, int read_target, const Pas
         if (g_run_dirty) {
             C3D_FrameDrawOn(g_active);
             C3D_SetViewport((u32)g_vp[0], (u32)g_vp[1], (u32)g_vp[2], (u32)g_vp[3]);
+            scissor_apply();
             g_run_dirty = false;
         }
         apply_render_state(&g_rs);
@@ -732,6 +753,7 @@ static void multipass_restore(void)
     if (g_run_dirty) {
         C3D_FrameDrawOn(g_active);
         C3D_SetViewport((u32)g_vp[0], (u32)g_vp[1], (u32)g_vp[2], (u32)g_vp[3]);
+        scissor_apply();
         g_run_dirty = false;
         apply_render_state(&g_rs);
         g_fog_dirty = true;
@@ -801,4 +823,154 @@ void plat_gfx_draw(PlatMesh h)
     C3D_SetAttrInfo(&g_attr);
     C3D_SetBufInfo(&m->buf);
     C3D_DrawElements(GPU_TRIANGLES, m->index_count, C3D_UNSIGNED_SHORT, m->ibo);
+}
+
+/* ---------------- screen copy (GX_CopyTex) ---------------- */
+
+/* The screen's color buffer is a rotated, 8x8-tiled RGBA8 image, 240 pixels wide, that is not a texture (not a power
+ * of two wide). Three queued steps turn a landscape rectangle of it into an upright texture:
+ *   1. raw-copy the whole buffer into pass target 0's texture (256 wide: a pitch conversion, 30 tiles -> 32 per row);
+ *   2. draw one quad into pass target 1 that samples it with the 90 degree rotation undone and the rectangle
+ *      selected by the texture coordinates (nearest, 1:1, so the pixels are exact);
+ *   3. raw-copy the rows of target 1 that hold the result (a tile-aligned block) into the destination texture.
+ * Every draw state the game may have set is replaced for step 2 and put back afterwards.
+ * UNVERIFIED on a running system: the TextureCopy flag value and its width/gap encoding, that a texture sees the
+ * copied data without an explicit cache flush, and the row order assumed below (the same one multipass relies on:
+ * window y = 0 is the LAST row of a render target's memory). */
+#define N3DS_COPY_FLAGS 8u            /* raw copy (GX_TRANSFER_RAW_COPY(1)): UNVERIFIED */
+
+static void*     g_cq_vbo;
+static uint16_t* g_cq_ibo;
+static C3D_BufInfo g_cq_buf;
+
+static void copy_quad_free(void)
+{
+    if (g_cq_vbo) linearFree(g_cq_vbo);
+    if (g_cq_ibo) linearFree(g_cq_ibo);
+    g_cq_vbo = NULL; g_cq_ibo = NULL;
+}
+
+static bool copy_quad_ensure(void)
+{
+    if (g_cq_vbo) return true;
+    if (!linear_room_for(4 * PLAT_CANON_VERTEX_BYTES + 6 * sizeof(uint16_t))) return false;
+    g_cq_vbo = linearAlloc(4 * PLAT_CANON_VERTEX_BYTES);
+    g_cq_ibo = (uint16_t*)linearAlloc(6 * sizeof(uint16_t));
+    if (!g_cq_vbo || !g_cq_ibo) { copy_quad_free(); return false; }
+    static const uint16_t idx[6] = { 0, 1, 2, 0, 2, 3 };
+    memcpy(g_cq_ibo, idx, sizeof idx);
+    GSPGPU_FlushDataCache(g_cq_ibo, sizeof idx);
+    BufInfo_Init(&g_cq_buf);
+    BufInfo_Add(&g_cq_buf, g_cq_vbo, PLAT_CANON_VERTEX_BYTES, 5, 0x43210);
+    return true;
+}
+
+static void pt_set_mode(PassTarget* t, int mode)
+{
+    t->tex.param = (t->tex.param & ~GPU_TEXTURE_MODE(7)) | GPU_TEXTURE_MODE(mode);
+}
+
+bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h)
+{
+    if (dst == PLAT_TEXTURE_NONE || dst > MAX_TEXTURES || !g_tex[dst - 1].used) return false;
+    C3D_Tex* dt = &g_tex[dst - 1].tex;
+    if (dt->fmt != GPU_RGBA8 || dt->width != w || dt->height != h) return false;
+    activate_target();
+    if (!g_active) return false;
+    const int lw = (g_active == g_top) ? 400 : 320;          /* landscape width = framebuffer height */
+    if (!plat_screencopy_valid(lw, x, y, w, h)) return false;
+    if (!pass_targets_ensure() || !copy_quad_ensure()) return false;
+
+    /* texture-space rows: see the UNVERIFIED note above; N3DS_PASS_FLIP_V=1 mirrors it */
+    const bool flip = N3DS_PASS_FLIP_V != 0;
+    const u32 row_bytes = PASS_TEX_W / 8 * 256;               /* one tile row of a pass target */
+    const u32 fb_tile_rows = (u32)lw / 8, fb_row_bytes = 240 / 8 * 256;
+
+    /* 1. the whole screen buffer -> target 0 (the last rows of it, so that window y matches the texture's) */
+    u8* t0 = (u8*)g_pt[0].tex.data + (flip ? 0 : (u32)(PASS_TEX_H - lw) / 8 * row_bytes);
+    C3D_SyncTextureCopy((u32*)g_active->frameBuf.colorBuf, GX_BUFFER_DIM(fb_row_bytes / 16, 0),
+                        (u32*)t0, GX_BUFFER_DIM(fb_row_bytes / 16, (row_bytes - fb_row_bytes) / 16),
+                        fb_tile_rows * fb_row_bytes, N3DS_COPY_FLAGS);
+
+    /* 2. the quad. Corner (tx, ty) in 0..1 is the fraction across and UP the rectangle. Landscape point (lx, ly_down)
+     *    is at framebuffer window (240 - ly_down, lw - lx). */
+    PlatCanonVertex* v = (PlatCanonVertex*)g_cq_vbo;
+    for (int k = 0; k < 4; k++) {
+        float tx = (k == 1 || k == 2) ? 1.0f : 0.0f, ty = (k >= 2) ? 1.0f : 0.0f;
+        /* with the last-rows layout window y = 0 is the bottom of the rectangle; if N3DS_PASS_FLIP_V is set it is the top */
+        float nx = tx * 2.0f - 1.0f, ny = (flip ? 1.0f - ty : ty) * 2.0f - 1.0f;
+        float u, vv;
+        plat_screencopy_uv(lw, x, y, w, h, tx, ty, &u, &vv);
+        if (flip) vv = 1.0f - vv;
+        memset(&v[k], 0, sizeof v[k]);
+        v[k].pos[0] = -ny; v[k].pos[1] = nx; v[k].pos[2] = -0.5f;      /* the shader rotates (x, y) -> (y, -x) */
+        v[k].uv[0] = u; v[k].uv[1] = 1.0f - vv;                        /* canonical v is flipped in the shader */
+        memset(v[k].color, 255, 4);
+        v[k].normal[2] = 127;
+    }
+    GSPGPU_FlushDataCache(g_cq_vbo, 4 * PLAT_CANON_VERTEX_BYTES);
+
+    PlatCombinerStage st;
+    memset(&st, 0, sizeof st);
+    st.color.a = st.alpha.a = PLAT_TEV_TEXTURE;
+    st.color.b = st.alpha.b = PLAT_TEV_ZERO;
+    st.color.c = st.alpha.c = PLAT_TEV_ZERO;
+    st.color.d = st.alpha.d = PLAT_TEV_ZERO;
+    st.color.scale = st.alpha.scale = PLAT_TEV_SCALE_1;
+    st.color.clamp = st.alpha.clamp = true;
+    PassPlan plan;
+    if (plat_tev_plan(&st, 1, &plan, NULL) != PLAT_COMBINER_OK || plan.count != 1) return false;
+
+    static const float ident[16] = { 1, 0, 0, 0,  0, 1, 0, 0,  0, 0, 1, 0,  0, 0, 0, 1 };
+    PlatLightUniforms nolight;
+    plat_light_pack(&(PlatLightState){0}, &nolight);
+    PlatTexUniforms ntex;
+    memset(&ntex, 0, sizeof ntex);
+    for (int u = 0; u < PICA_TEXMTX_UNITS; u++) {
+        plat_texmtx_row(NULL, 0, ntex.row[2 * u]);
+        plat_texmtx_row(NULL, 1, ntex.row[2 * u + 1]);
+    }
+    n3ds_shader_set_projection(ident);
+    n3ds_shader_set_modelview(ident);
+    n3ds_shader_set_lighting(&nolight);
+    n3ds_shader_set_texture(&ntex);
+    n3ds_shader_set_screen(NULL);
+    program_pica(&plan.pass[0].prog);
+    pt_set_mode(&g_pt[0], GPU_TEX_2D);
+    C3D_TexBind(0, &g_pt[0].tex);
+    for (int u = 1; u < PICA_MAX_UNITS; u++) C3D_TexBind(u, NULL);
+
+    PlatRenderState rs;
+    plat_gfx_default_render_state(&rs);
+    rs.depth_test = false; rs.depth_write = false; rs.cull = PLAT_CULL_NONE;
+    apply_render_state(&rs);
+    C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
+    g_fog_dirty = true;
+
+    C3D_FrameDrawOn(g_pt[1].rt);
+    C3D_SetViewport(0, 0, (u32)w, (u32)h);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    C3D_SetAttrInfo(&g_attr);
+    C3D_SetBufInfo(&g_cq_buf);
+    C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, g_cq_ibo);
+    pt_set_mode(&g_pt[0], GPU_TEX_PROJECTION);   /* the draw above has been recorded; multipass reads it that way */
+
+    /* 3. the rows of target 1 that hold the rectangle -> the texture (C3D_SyncTextureCopy splits the frame first,
+     *    so the draw is complete before the copy runs) */
+    const u32 line = (u32)w / 8 * 256;                        /* bytes of one tile row of the rectangle */
+    u8* src = (u8*)g_pt[1].tex.data + (flip ? 0 : (u32)(PASS_TEX_H - h) / 8 * row_bytes);
+    C3D_SyncTextureCopy((u32*)src, GX_BUFFER_DIM(line / 16, (row_bytes - line) / 16),
+                        (u32*)dt->data, GX_BUFFER_DIM(line / 16, 0),
+                        (u32)h / 8 * line, N3DS_COPY_FLAGS);
+
+    /* put everything back: target, viewport, scissor, render state, fog, bindings, program, matrices, lighting */
+    g_run_dirty = true;
+    multipass_restore();
+    if (g_plan_set && g_plan_direct) program_pica(&g_plan.pass[0].prog);
+    n3ds_shader_set_projection(g_proj);
+    if (g_mv_set) n3ds_shader_set_modelview(g_mv);
+    if (g_lightu_set) n3ds_shader_set_lighting(&g_lightu);
+    else n3ds_shader_set_lighting(&nolight);
+    if (g_texu_init) n3ds_shader_set_texture(&g_texu);
+    return true;
 }

@@ -205,6 +205,21 @@ static void test_multipass_probe_page(void)
     gfx_probe_shutdown();
 }
 
+static void test_copy_probe_page(void)
+{
+    host_gfx_reset();
+    CHECK(gfx_probe_init());
+    plat_gfx_begin_screen(SCREEN_BOTTOM);
+    gfx_probe_render_copy(0.0f);
+    gfx_probe_render_copy(1.0f);
+    unsigned ok, bad;
+    host_gfx_copy_stats(&ok, &bad);
+    CHECK(ok == 4 && bad == 0);
+    CHECK(gfx_probe_copy_failures() == 0 && gfx_probe_rejected_combiners() == 0);
+    CHECK(gfx_probe_failed_resources() == 0);
+    gfx_probe_shutdown();
+}
+
 static void test_probe_sphere_winding(void)
 {
     CHECK(gfx_probe_sphere_bad_triangles() == 0);   /* back-face culling must keep the outside */
@@ -215,6 +230,7 @@ int main(void)
     test_probe_sphere_winding();
     test_multipass_backend();
     test_multipass_probe_page();
+    test_copy_probe_page();
     test_injected_failure_is_clean();
     test_exhaustion_and_reuse();
     test_bad_arguments();

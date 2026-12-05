@@ -9,6 +9,7 @@ add_library(mua_common STATIC
     src/platform/common/combiner.c
     src/platform/common/tevlower.c
     src/platform/common/tevpass.c
+    src/platform/common/screencopy.c
     src/platform/common/gfxfx.c
     src/platform/common/fileutil.c
     src/platform/common/meshutil.c
@@ -86,6 +87,12 @@ add_executable(test_resources tests/test_resources.c src/game/game.c src/game/au
 target_include_directories(test_resources PRIVATE src/platform/host src/game)
 target_link_libraries(test_resources PRIVATE mua_common)
 add_test(NAME resources COMMAND test_resources)
+
+add_executable(test_screencopy tests/test_screencopy.c src/platform/host/platform_host.c src/platform/host/gfx_host.c
+    src/platform/host/audio_host.c src/platform/host/netio_host.c)
+target_include_directories(test_screencopy PRIVATE src/platform/host)
+target_link_libraries(test_screencopy PRIVATE mua_common)
+add_test(NAME screencopy COMMAND test_screencopy)
 
 add_executable(test_netpad tests/test_netpad.c src/platform/host/netio_host.c)
 target_link_libraries(test_netpad PRIVATE mua_common)

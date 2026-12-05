@@ -11,6 +11,7 @@
 #include "platform/tevpass.h"
 #include "platform/gfxfx.h"
 #include <math.h>
+#include "platform/screencopy.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,10 @@ static struct {
     unsigned failed_textures, failed_meshes;
     unsigned fail_tex_in, fail_mesh_in;    /* fault injection: fail the Nth next creation (1 = next) */
     bool     tex_used[HOST_MAX_TEXTURES];
+    int      tex_w[HOST_MAX_TEXTURES], tex_h[HOST_MAX_TEXTURES];
+    PlatTexFormat tex_fmt[HOST_MAX_TEXTURES];
+    int      screen;                       /* 0 = no begin_screen yet, else 1 + PlatScreen (zero-init safe) */
+    unsigned copies, bad_copies;           /* plat_gfx_copy_screen_to_texture: accepted / refused */
     bool     mesh_used[HOST_MAX_MESHES];
     int      combiner_stages;
     unsigned multipass_programs, multipass_draws, failed_pass_draws, pass_errors, fail_pass_in;
@@ -37,6 +42,11 @@ static PassPlan g_plan;                 /* the installed program; count 0 = none
 static bool     g_plan_set;
 
 void host_gfx_reset(void) { memset(&g, 0, sizeof g); memset(&g_plan, 0, sizeof g_plan); g_plan_set = false; }
+void host_gfx_copy_stats(unsigned* accepted, unsigned* refused)
+{
+    if (accepted) *accepted = g.copies;
+    if (refused)  *refused = g.bad_copies;
+}
 void host_gfx_fail_pass_in(unsigned n)    { g.fail_pass_in = n; }
 void host_gfx_pass_stats(unsigned* multipass_draws, unsigned* failed_draws, unsigned* errors)
 {
@@ -78,7 +88,7 @@ void plat_gfx_get_caps(PlatGfxCaps* out)
     out->supports_stereo     = true;
 }
 
-void plat_gfx_begin_screen(PlatScreen s) { (void)s; }
+void plat_gfx_begin_screen(PlatScreen s) { g.screen = 1 + (int)s; }
 void plat_gfx_clear(uint32_t rgba) { (void)rgba; }
 void plat_gfx_set_viewport(int x, int y, int w, int h) { (void)x;(void)y;(void)w;(void)h; g.state_sets++; }
 void plat_gfx_set_scissor(bool e, int x, int y, int w, int h) { (void)e;(void)x;(void)y;(void)w;(void)h; g.state_sets++; }
@@ -87,7 +97,7 @@ void plat_gfx_set_stereo(float separation) { (void)separation; }
 PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
                                     PlatTexFormat fmt, const PlatSampler* sampler)
 {
-    (void)fmt; (void)sampler;
+    (void)sampler;
     /* The 3DS backend rejects these (returns NONE); the host does too, and counts it so
      * a decompiled caller that relies on them shows up in the report. */
     if (!data || !is_pow2(w) || !is_pow2(h) || w < 8 || h < 8 || w > HOST_MAX_TEX_SIZE || h > HOST_MAX_TEX_SIZE) {
@@ -99,6 +109,7 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
     for (int i = 0; i < HOST_MAX_TEXTURES; i++) {
         if (g.tex_used[i]) continue;
         g.tex_used[i] = true;
+        g.tex_w[i] = w; g.tex_h[i] = h; g.tex_fmt[i] = fmt;
         g.textures_live++;
         return (PlatTexture)(i + 1);
     }
@@ -112,8 +123,18 @@ void plat_gfx_texture_destroy(PlatTexture t)
     g.tex_used[t - 1] = false;
     g.textures_live--;
 }
+/* Same contract as the 3DS backend (include/platform/gfx.h): inside a screen, dst a live RGBA8 texture of exactly
+ * w x h, x/y/w/h multiples of 8, w and h at most 256, the rectangle inside the screen (400x240 top, 320x240 bottom,
+ * origin top-left). Anything else is refused and counted. */
 bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h)
-{ (void)dst;(void)x;(void)y;(void)w;(void)h; return true; }
+{
+    bool ok = g.screen != 0 && dst != PLAT_TEXTURE_NONE && dst <= HOST_MAX_TEXTURES && g.tex_used[dst - 1]
+           && g.tex_fmt[dst - 1] == PLAT_TEX_RGBA8 && g.tex_w[dst - 1] == w && g.tex_h[dst - 1] == h
+           && plat_screencopy_valid(g.screen == 1 + (int)SCREEN_TOP ? 400 : 320, x, y, w, h);
+    if (!ok) { g.bad_copies++; return false; }
+    g.copies++;
+    return true;
+}
 
 PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
                               const PlatVertexLayout* layout,
@@ -257,6 +278,9 @@ void host_gfx_report(void)
     if (g.bad_destroys || g.failed_textures || g.failed_meshes)
         printf("[host gfx] resource problems: failed texture creates=%u, failed mesh creates=%u, bad destroys=%u\n",
                g.failed_textures, g.failed_meshes, g.bad_destroys);
+    if (g.copies || g.bad_copies)
+        printf("[host gfx] screen copies: accepted=%u, refused (bad texture, size, alignment or rectangle)=%u\n",
+               g.copies, g.bad_copies);
     if (g.multipass_programs || g.multipass_draws)
         printf("[host gfx] multipass: programs=%u draws=%u, draws without an offscreen target=%u, sequencing errors=%u\n",
                g.multipass_programs, g.multipass_draws, g.failed_pass_draws, g.pass_errors);
