@@ -1,0 +1,156 @@
+/* Save files: slot names, the container, crash-safe writing and recovery. Runs in a scratch directory. */
+#include "platform/savefile.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+static char dir[128], path[200], tmp[210], bak[210];
+
+static void put(const char* p, const void* d, size_t n) { FILE* f = fopen(p, "wb"); if (f) { fwrite(d, 1, n, f); fclose(f); } }
+static bool exists(const char* p) { FILE* f = fopen(p, "rb"); if (f) fclose(f); return f != NULL; }
+static size_t fsize(const char* p) { FILE* f = fopen(p, "rb"); if (!f) return (size_t)-1; fseek(f, 0, SEEK_END); long n = ftell(f); fclose(f); return (size_t)n; }
+static void wipe(void) { remove(path); remove(tmp); remove(bak); }
+
+static bool rd(const char* expect, size_t n)
+{
+    unsigned char buf[256];
+    size_t got = 0;
+    return plat_savefile_read(path, buf, sizeof buf, &got) && got == n && (n == 0 || memcmp(buf, expect, n) == 0);
+}
+
+static void test_slots(void)
+{
+    CHECK(plat_save_slot_valid("netpad") && plat_save_slot_valid("slot_1-A") && plat_save_slot_valid("x"));
+    CHECK(!plat_save_slot_valid(NULL) && !plat_save_slot_valid(""));
+    CHECK(!plat_save_slot_valid("../x") && !plat_save_slot_valid("a/b") && !plat_save_slot_valid("a\\b"));
+    CHECK(!plat_save_slot_valid("a.b") && !plat_save_slot_valid("a b") && !plat_save_slot_valid("sdmc:/x"));
+    CHECK(!plat_save_slot_valid("a\n") && !plat_save_slot_valid("é"));
+    char s[64];
+    memset(s, 'a', 32); s[32] = 0; CHECK(plat_save_slot_valid(s));
+    s[32] = 'a'; s[33] = 0;        CHECK(!plat_save_slot_valid(s));
+    char out[32];
+    CHECK(plat_savefile_path(out, sizeof out, "save_", "one") && strcmp(out, "save_one.bin") == 0);
+    CHECK(!plat_savefile_path(out, sizeof out, "save_", "../one") && out[0] == 0);
+    CHECK(!plat_savefile_path(out, 8, "save_", "one") && out[0] == 0);          /* does not fit */
+    CHECK(!plat_savefile_path(out, 0, "save_", "one"));
+}
+
+static void test_container(void)
+{
+    CHECK(plat_crc32("123456789", 9) == 0xCBF43926u);                            /* the standard check value */
+    uint8_t f[64]; size_t n;
+    CHECK(plat_save_encode("hello", 5, f, sizeof f, &n) && n == PLAT_SAVE_HEADER_BYTES + 5);
+    const void* p; size_t pn;
+    CHECK(plat_save_decode(f, n, &p, &pn) == PLAT_SAVE_OK && pn == 5 && memcmp(p, "hello", 5) == 0);
+    for (size_t i = 0; i < n; i++) {                                               /* any single flipped bit is caught */
+        uint8_t g[64]; memcpy(g, f, n); g[i] ^= 0x10;
+        PlatSaveDecode d = plat_save_decode(g, n, &p, &pn);
+        CHECK(d == PLAT_SAVE_CORRUPT || (i < 4 && d == PLAT_SAVE_LEGACY));         /* a damaged magic reads as legacy */
+    }
+    for (size_t cut = 4; cut < n; cut++) CHECK(plat_save_decode(f, cut, &p, &pn) == PLAT_SAVE_CORRUPT);   /* truncation */
+    uint8_t longer[80]; memcpy(longer, f, n); longer[n] = 0;
+    CHECK(plat_save_decode(longer, n + 1, &p, &pn) == PLAT_SAVE_CORRUPT);          /* trailing junk */
+    CHECK(plat_save_decode("raw!", 4, &p, &pn) == PLAT_SAVE_LEGACY && pn == 4);
+    CHECK(plat_save_decode("ab", 2, &p, &pn) == PLAT_SAVE_LEGACY && pn == 2);
+    CHECK(plat_save_decode("", 0, &p, &pn) == PLAT_SAVE_LEGACY && pn == 0);
+    CHECK(!plat_save_encode("x", 1, f, PLAT_SAVE_HEADER_BYTES, &n));               /* too small */
+    CHECK(!plat_save_encode("x", PLAT_SAVE_MAX_PAYLOAD + 1, f, sizeof f, &n));
+    CHECK(plat_save_encode(NULL, 0, f, sizeof f, &n) && n == PLAT_SAVE_HEADER_BYTES);
+    uint8_t v2[PLAT_SAVE_HEADER_BYTES]; size_t vn;
+    plat_save_encode(NULL, 0, v2, sizeof v2, &vn); v2[4] = 2;
+    CHECK(plat_save_decode(v2, vn, &p, &pn) == PLAT_SAVE_CORRUPT);                 /* unknown version */
+}
+
+static void test_write_read(void)
+{
+    wipe();
+    CHECK(!plat_savefile_read(path, (char[4]){0}, 4, NULL));                       /* missing */
+    CHECK(plat_savefile_write(path, "one", 3) && rd("one", 3));
+    CHECK(!exists(tmp) && !exists(bak));                                           /* nothing left behind */
+    CHECK(plat_savefile_write(path, "second!", 7) && rd("second!", 7) && !exists(tmp) && !exists(bak));
+    CHECK(plat_savefile_write(path, "", 0) && rd("", 0));                          /* zero-length save */
+    size_t got = 99; char small[2];
+    CHECK(plat_savefile_write(path, "toolong", 7));
+    CHECK(!plat_savefile_read(path, small, sizeof small, &got) && got == 7);       /* larger than cap, never truncated */
+    CHECK(!plat_savefile_write(NULL, "x", 1) && !plat_savefile_write(path, NULL, 1));
+    CHECK(!plat_savefile_write(path, "x", PLAT_SAVE_MAX_PAYLOAD + 1));
+    char* big = calloc(1, 100000);
+    CHECK(plat_savefile_write(path, big, 100000) && fsize(path) == 100000 + PLAT_SAVE_HEADER_BYTES);
+    free(big);
+}
+
+static void test_recovery(void)
+{
+    wipe();
+    /* legacy raw file is readable, and upgraded by the next write */
+    put(path, "legacy data", 11);
+    CHECK(rd("legacy data", 11));
+    CHECK(plat_savefile_write(path, "new", 3) && rd("new", 3) && fsize(path) == PLAT_SAVE_HEADER_BYTES + 3);
+
+    /* a corrupt main file falls back to the backup */
+    wipe();
+    uint8_t good[64], bad[64]; size_t n;
+    plat_save_encode("good", 4, good, sizeof good, &n);
+    memcpy(bad, good, n); bad[n - 1] ^= 1;
+    put(path, bad, n); put(bak, good, n);
+    CHECK(rd("good", 4));
+    put(bak, bad, n);
+    CHECK(!plat_savefile_read(path, (char[8]){0}, 8, NULL));                       /* both bad: no answer, not garbage */
+
+    /* power loss between the two renames: main missing, backup and finished tmp present */
+    wipe();
+    put(bak, good, n); put(tmp, good, n);
+    CHECK(rd("good", 4));
+    /* power loss while writing the tmp file: a half tmp never matters */
+    wipe();
+    plat_savefile_write(path, "keep", 4);
+    put(tmp, good, n / 2);
+    CHECK(rd("keep", 4));
+    CHECK(plat_savefile_write(path, "next", 4) && rd("next", 4) && !exists(tmp));   /* and is cleaned by the next write */
+
+    /* a valid-but-too-big main file is not answered with an older backup */
+    wipe();
+    put(path, good, n); put(bak, good, n);
+    plat_save_encode("tiny", 4, good, sizeof good, &n); put(bak, good, n);
+    char s2[2]; size_t got;
+    CHECK(!plat_savefile_read(path, s2, 2, &got));
+}
+
+static void test_noreplace_rename(void)
+{
+    wipe();
+    plat_savefile_test_rename_noreplace(true);                                     /* like the 3DS SD card */
+    CHECK(plat_savefile_write(path, "a", 1) && rd("a", 1));                        /* first write: nothing to replace */
+    CHECK(plat_savefile_write(path, "bb", 2) && rd("bb", 2) && !exists(tmp) && !exists(bak));
+    CHECK(plat_savefile_write(path, "ccc", 3) && rd("ccc", 3) && !exists(tmp) && !exists(bak));
+    put(path, "xx", 2);                                                            /* a corrupt-looking? no: legacy, still valid */
+    CHECK(plat_savefile_write(path, "dddd", 4) && rd("dddd", 4) && !exists(bak));
+    uint8_t good[64], bad[64]; size_t n;                                           /* corrupt main is replaced, not kept */
+    plat_save_encode("g", 1, good, sizeof good, &n); memcpy(bad, good, n); bad[n - 1] ^= 1;
+    put(path, bad, n);
+    CHECK(plat_savefile_write(path, "eeeee", 5) && rd("eeeee", 5) && !exists(bak) && !exists(tmp));
+    plat_savefile_test_rename_noreplace(false);
+}
+
+int main(void)
+{
+    snprintf(dir, sizeof dir, "/tmp/mua_savetest_%d", (int)getpid());
+    if (mkdir(dir, 0700) != 0) { printf("cannot make %s\n", dir); return 1; }
+    snprintf(path, sizeof path, "%s/slot.bin", dir);
+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
+    snprintf(bak, sizeof bak, "%s.bak", path);
+    test_slots();
+    test_container();
+    test_write_read();
+    test_recovery();
+    test_noreplace_rename();
+    wipe();
+    rmdir(dir);
+    printf(fails ? "%d failure(s)\n" : "savefile: all passed\n", fails);
+    return fails != 0;
+}

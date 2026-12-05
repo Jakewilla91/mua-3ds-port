@@ -7,6 +7,7 @@
 
 #include "platform/platform.h"
 #include "platform/fileutil.h"
+#include "platform/savefile.h"
 #include "host_gfx.h"
 #include "platform/netpad.h"
 #include "platform/netio.h"
@@ -76,18 +77,15 @@ void plat_file_close(PlatFile* f) { if (f) { fclose(f->fp); free(f); } }
 bool plat_save_write(const char* slot, const void* data, size_t n)
 {
     char path[256];
-    snprintf(path, sizeof path, "save_%s.bin", slot);
-    FILE* fp = fopen(path, "wb");
-    if (!fp) return false;
-    size_t w = fwrite(data, 1, n, fp);
-    fclose(fp);
-    return w == n;
+    if (!plat_savefile_path(path, sizeof path, "save_", slot)) return false;     /* invalid slot name */
+    return plat_savefile_write(path, data, n);                       /* versioned, checksummed, crash-safe: platform/savefile.h */
 }
 bool plat_save_read(const char* slot, void* dst, size_t cap, size_t* out_n)
 {
     char path[256];
-    snprintf(path, sizeof path, "save_%s.bin", slot);
-    return plat_stdio_read_all(path, dst, cap, out_n);     /* false when the save is larger than cap */
+    if (out_n) *out_n = 0;
+    if (!plat_savefile_path(path, sizeof path, "save_", slot)) return false;
+    return plat_savefile_read(path, dst, cap, out_n);                /* false when missing, corrupt, or larger than cap */
 }
 
 /* ---- Input: no devices; always idle ---- */
