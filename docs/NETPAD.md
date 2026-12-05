@@ -59,3 +59,13 @@ duplication, jitter, deliberate reordering, corruption, truncation, scheduled on
 - **Outage and reconnect:** a slot times out to neutral input after `PLAT_NETPAD_TIMEOUT_MS`, comes back by itself when packets return,
   and a held button is reported as newly pressed again after the reconnect. While the real player is silent the slot is free, so another
   sender can take it (unauthenticated, as documented above).
+
+### Open option: a per-datagram CRC-32 (not done, owner undecided)
+
+A CRC-32 on every datagram would reject the corrupted-but-still-valid packets measured above (14% of corrupted ones were accepted) and
+would stop corruption from reaching lockstep, where today it ends the game with a detected desync. It is available whenever wanted.
+Cost and scope: a wire-format change (netpad packet: bump `PLAT_NETPAD_VERSION`, 4 more bytes or reuse the reserved bytes; session/lockstep
+datagrams: a trailer checked in `net_receive`), the matching change in `tools/netpad_send.py`, and updated tests (the simulator already
+measures the before/after: `tests/test_netpad_lossy.c`, `run_impaired_ex` in `tests/test_lockstep.c`). `plat_crc32` already exists in
+`src/platform/common/savefile.c`. A CRC only catches accidents; it does not stop a deliberate sender (that needs the authenticated
+handshake from the review).
