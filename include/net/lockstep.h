@@ -119,6 +119,13 @@ LsFailure lockstep_failure(const Lockstep* ls, uint32_t* frame, int* player);
 bool lockstep_player_input(const Lockstep* ls, int player, PlatInput* out);
 
 void lockstep_input_from_plat(const PlatInput* in, LsInput* out);
+/* The conversion the game sees, shared with replays (net/replay.h) so a replay feeds exactly what the live game got:
+ * `down` is the buttons held now and not in prev_held. */
+void lockstep_input_to_plat(const LsInput* in, uint32_t prev_held, PlatInput* out);
+/* The 13-byte wire form (big endian). Decode returns false for a value no real pad produces (unknown button bits,
+ * a stick at -128, touch coordinates off the screen, touch data without touch). */
+void lockstep_input_encode(uint8_t out[LS_INPUT_BYTES], const LsInput* in);
+bool lockstep_input_decode(const uint8_t in[LS_INPUT_BYTES], LsInput* out);
 
 /* ---- the active session, used by VIWaitForRetrace() and plat_input_poll_player() ---- */
 typedef struct {

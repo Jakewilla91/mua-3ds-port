@@ -1,6 +1,7 @@
 /* Lockstep over the session layer and the simulated network: 2-4 players running a toy deterministic game. */
 #include "net/lockstep.h"
 #include "net/session.h"
+#include "net/replay.h"
 #include "simlink.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,6 +29,7 @@ typedef struct {
     uint64_t    next_frame_ms, pause_until_ms;
     uint32_t    tamper_at;                /* flip the state when this many frames have run (0 = never) */
     uint32_t    state_after[MAXF];
+    Replay      rec;                      /* the agreed inputs and state hashes this node saw, as a replay */
     uint32_t    hist_held[MAXF][MAXN], hist_down[MAXF][MAXN];
     int         desync_calls; uint32_t desync_frame; int desync_player;
 } Node;
@@ -97,7 +99,7 @@ static void h_init(H* h, int count, uint64_t seed, int delay, uint32_t hash_inte
         sim_attach(&h->link, addr_of(i), &n->ep);
     }
 }
-static void h_free(H* h) { sim_free(&h->link); }
+static void h_free(H* h) { for (int i = 0; i < h->count; i++) replay_free(&h->n[i].rec); sim_free(&h->link); }
 
 static void h_tick(H* h, int ms)
 {
@@ -133,12 +135,24 @@ static void h_start_lockstep(H* h)
         CHECK(c.local_player >= 0 && c.local_player < h->count);
         CHECK(lockstep_init(&n->ls, &c));
         n->ls_up = true;
+        CHECK(replay_init(&n->rec, h->count, h->delay, h->hash_interval, MAXF));
         n->next_frame_ms = h->link.now;
     }
     for (int a = 0; a < h->count; a++) for (int b = a + 1; b < h->count; b++) CHECK(h->n[a].player != h->n[b].player);
 }
 
 static uint32_t mix(uint32_t x) { x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; x ^= x >> 16; return x; }
+
+/* The toy game's whole simulation: one step from the agreed inputs. The networked nodes and the offline replay both call this. */
+static uint32_t toy_advance(uint32_t state, int players, const PlatInput* in)
+{
+    uint32_t st = state * 1664525u + 1013904223u;
+    for (int p = 0; p < players; p++) {
+        st += in[p].held * (uint32_t)(p + 3) + in[p].down * 7u + (uint32_t)in[p].touch_x + (uint32_t)(in[p].touch_down ? 1000 : 0);
+        st += (uint32_t)(int)(in[p].lstick_x * 127.0f + (in[p].lstick_x < 0 ? -0.5f : 0.5f)) * 3u;
+    }
+    return st;
+}
 
 /* run one frame of the toy game on a node if it may */
 static void h_frames(H* h, uint32_t target)
@@ -149,19 +163,24 @@ static void h_frames(H* h, uint32_t target)
         if (h->link.now < n->next_frame_ms || h->link.now < n->pause_until_ms) continue;
         if (lockstep_status(&n->ls) == LS_FAILED || !lockstep_ready(&n->ls)) continue;
         uint32_t f = n->frames_run;
-        uint32_t st = n->state * 1664525u + 1013904223u;
+        PlatInput pin[MAXN];
+        LsInput agreed[MAXN];
+        CHECK(n->ls.frame == f);
         for (int p = 0; p < h->count; p++) {
-            PlatInput in;
-            CHECK(lockstep_player_input(&n->ls, p, &in));
-            n->hist_held[f][p] = in.held;
-            n->hist_down[f][p] = in.down;
-            st += in.held * (uint32_t)(p + 3) + in.down * 7u + (uint32_t)in.touch_x + (uint32_t)(in.touch_down ? 1000 : 0);
-            st += (uint32_t)(int)(in.lstick_x * 127.0f + (in.lstick_x < 0 ? -0.5f : 0.5f)) * 3u;
+            CHECK(lockstep_player_input(&n->ls, p, &pin[p]));
+            n->hist_held[f][p] = pin[p].held;
+            n->hist_down[f][p] = pin[p].down;
+            agreed[p] = n->ls.bundle[f % LS_WINDOW][p];
         }
+        uint32_t st = toy_advance(n->state, h->count, pin);
         n->state = st;
         if (n->tamper_at && n->frames_run == n->tamper_at) n->state ^= 1u;
         n->state_after[f] = n->state;
         n->frames_run++;
+        {   /* record exactly what a replay needs: the agreed inputs, and the hash on the frames the session compares */
+            bool hashed = h->hash_interval && f % h->hash_interval == 0;
+            CHECK(replay_add(&n->rec, agreed, hashed, hashed ? mix(n->state) : 0));
+        }
         LsInput live = pad(n->player, f);
         lockstep_end_frame(&n->ls, &live, true, mix(n->state));
         n->next_frame_ms = h->link.now + 16;
@@ -543,6 +562,145 @@ static void test_long_outage_is_a_failure_not_a_hang(void)
 
 /* hooks for the VIWaitForRetrace test live in test_vi.c */
 
+/* ------------------------------------------------------------------ deterministic replay */
+/* Run the toy game offline from a replay, with no network at all. states[i] = state after frame i. */
+static void replay_run(const Replay* r, uint32_t frames, uint32_t* states, uint32_t tamper_frame)
+{
+    uint32_t state = 0;
+    for (uint32_t f = 0; f < frames; f++) {
+        PlatInput pin[MAXN];
+        for (int p = 0; p < r->players; p++) CHECK(replay_input(r, f, p, &pin[p]));
+        state = toy_advance(state, r->players, pin);
+        if (tamper_frame && f == tamper_frame) state ^= 1u;
+        states[f] = state;
+    }
+}
+
+static void run_session(H* h, int players, uint64_t seed, int delay, int loss, int dup, int dmin, int dmax, const ImpairParams* x, uint32_t frames)
+{
+    h_init(h, players, seed, delay, 30);
+    h->link.loss_permille = loss; h->link.dup_permille = dup; h->link.delay_min_ms = dmin; h->link.delay_max_ms = dmax;
+    if (x) h->link.x = *x;
+    CHECK(h_connect_all(h));
+    h_start_lockstep(h);
+    h_run_until(h, frames, 240000);
+    CHECK(min_frames(h) >= frames);
+}
+
+/* Every machine records the same stream, and running the game again from that recording (no network, no timing) reproduces
+ * every frame's state exactly: the recording is a complete description of the session. */
+static void test_replay_reproduces_session(void)
+{
+    static H h;
+    run_session(&h, 3, 21, 4, 150, 100, 5, 40, NULL, 300);
+    for (int i = 1; i < 3; i++) { uint32_t at; CHECK(replay_same(&h.n[0].rec, &h.n[i].rec, 300, &at)); }
+    /* through the file format and back */
+    size_t need = replay_encoded_size(&h.n[0].rec), n = 0;
+    uint8_t* buf = (uint8_t*)malloc(need);
+    Replay loaded;
+    CHECK(replay_encode(&h.n[0].rec, buf, need, &n));
+    CHECK(replay_decode(buf, n, &loaded) == REPLAY_OK);
+    free(buf);
+    static uint32_t states[MAXF];
+    replay_run(&loaded, 300, states, 0);
+    for (uint32_t f = 0; f < 300; f++) if (states[f] != h.n[0].state_after[f]) { CHECK(false); break; }
+    uint32_t hashes[MAXF], at;
+    for (uint32_t f = 0; f < 300; f++) hashes[f] = mix(states[f]);
+    CHECK(replay_first_divergence(&loaded, hashes, 300, &at));        /* the recorded hashes agree with the re-run */
+    /* the recorded inputs are the scripted pads, delayed by 1 + D, like the live check_identical expects */
+    for (uint32_t f = 0; f < 300; f++)
+        for (int p = 0; p < 3; p++) {
+            PlatInput in;
+            CHECK(replay_input(&loaded, f, p, &in));
+            if (in.held != (f <= 4 ? 0u : pad(p, f - 5).held)) { CHECK(false); f = 300; break; }
+        }
+    replay_free(&loaded);
+    h_free(&h);
+}
+
+/* Lockstep's promise: the network changes WHEN a frame runs, never WHAT it computes. The same pads under a clean link, a
+ * lossy jittery one, bursts with reordering and duplicates, and an outage all give the identical agreed stream and states. */
+static void test_outcome_independent_of_network(void)
+{
+    static H h;
+    static Replay base;
+    static uint32_t base_state[400];
+    ImpairParams none;
+    memset(&none, 0, sizeof none);
+    ImpairParams rough;
+    memset(&rough, 0, sizeof rough);
+    rough.burst_enter_permille = 20; rough.burst_leave_permille = 300; rough.burst_loss_permille = 800;
+    rough.reorder_permille = 150; rough.reorder_extra_ms = 60; rough.dup_permille = 100;
+    struct { int loss, dup, dmin, dmax; const ImpairParams* x; } cond[4] = {
+        { 0, 0, 2, 3, &none }, { 250, 100, 5, 90, &none }, { 100, 0, 5, 40, &rough }, { 50, 50, 20, 120, &none },
+    };
+    for (int c = 0; c < 4; c++) {
+        run_session(&h, 2, 31, 4, cond[c].loss, cond[c].dup, cond[c].dmin, cond[c].dmax, cond[c].x, 400);
+        check_identical(&h, 400);
+        for (int i = 0; i < 2; i++) CHECK(lockstep_status(&h.n[i].ls) != LS_FAILED && h.n[i].desync_calls == 0);
+        if (c == 0) {
+            CHECK(replay_init(&base, 2, 4, 30, 400));
+            for (uint32_t f = 0; f < 400; f++) CHECK(replay_add(&base, h.n[0].rec.f[f].in, h.n[0].rec.f[f].has_hash, h.n[0].rec.f[f].hash));
+            memcpy(base_state, h.n[0].state_after, sizeof base_state);
+        } else {
+            uint32_t at = 0;
+            bool same = replay_same(&base, &h.n[0].rec, 400, &at);
+            if (!same) printf("  ^ condition %d first differs at frame %u\n", c, at);
+            CHECK(same);
+            for (uint32_t f = 0; f < 400; f++) if (h.n[0].state_after[f] != base_state[f]) { CHECK(false); break; }
+        }
+        h_free(&h);
+    }
+    replay_free(&base);
+}
+
+/* The test harness itself is deterministic: the same seed and conditions give a byte-identical recording and the same
+ * traffic, so a failing seed can always be re-run. A different seed gives different traffic but (same pads) the same stream. */
+static void test_same_seed_same_run(void)
+{
+    static H a, b;
+    ImpairParams x;
+    memset(&x, 0, sizeof x);
+    x.reorder_permille = 100; x.reorder_extra_ms = 40;
+    run_session(&a, 3, 77, 3, 120, 80, 4, 50, &x, 250);
+    run_session(&b, 3, 77, 3, 120, 80, 4, 50, &x, 250);
+    CHECK(a.link.sent == b.link.sent && a.link.dropped == b.link.dropped && a.link.delivered == b.link.delivered);
+    CHECK(a.link.now == b.link.now);
+    size_t na = replay_encoded_size(&a.n[0].rec), nb = replay_encoded_size(&b.n[0].rec);
+    CHECK(na == nb);
+    uint8_t* ba = (uint8_t*)malloc(na); uint8_t* bb = (uint8_t*)malloc(nb);
+    CHECK(replay_encode(&a.n[0].rec, ba, na, &na) && replay_encode(&b.n[0].rec, bb, nb, &nb));
+    CHECK(na == nb && memcmp(ba, bb, na) == 0);
+    free(ba); free(bb);
+    h_free(&b);
+    run_session(&b, 3, 78, 3, 120, 80, 4, 50, &x, 250);               /* another seed */
+    CHECK(a.link.sent != b.link.sent || a.link.dropped != b.link.dropped);
+    uint32_t at;
+    CHECK(replay_same(&a.n[0].rec, &b.n[0].rec, 250, &at));
+    h_free(&a); h_free(&b);
+}
+
+/* A re-run whose state drifts is pinned to the first hashed frame at or after the drift: the tool for finding where a
+ * decompiled game stops being deterministic. */
+static void test_replay_pins_divergence(void)
+{
+    static H h;
+    run_session(&h, 2, 41, 2, 0, 0, 5, 12, NULL, 200);
+    static uint32_t states[MAXF];
+    uint32_t hashes[MAXF], at = 0;
+    replay_run(&h.n[0].rec, 200, states, 0);
+    for (uint32_t f = 0; f < 200; f++) hashes[f] = mix(states[f]);
+    CHECK(replay_first_divergence(&h.n[0].rec, hashes, 200, &at));
+    replay_run(&h.n[0].rec, 200, states, 100);                         /* flip a bit of the state after frame 100 */
+    for (uint32_t f = 0; f < 200; f++) hashes[f] = mix(states[f]);
+    CHECK(!replay_first_divergence(&h.n[0].rec, hashes, 200, &at) && at == 120);   /* hashes are taken every 30 frames */
+    replay_run(&h.n[0].rec, 200, states, 1);
+    for (uint32_t f = 0; f < 200; f++) hashes[f] = mix(states[f]);
+    CHECK(!replay_first_divergence(&h.n[0].rec, hashes, 200, &at) && at == 30);
+    CHECK(replay_first_divergence(&h.n[0].rec, hashes, 30, &at));      /* the first 30 frames were still identical */
+    h_free(&h);
+}
+
 int main(void)
 {
     test_config();
@@ -563,6 +721,10 @@ int main(void)
     test_corruption_and_truncation();
     test_outages_that_recover();
     test_long_outage_is_a_failure_not_a_hang();
+    test_replay_reproduces_session();
+    test_outcome_independent_of_network();
+    test_same_seed_same_run();
+    test_replay_pins_divergence();
     printf(failures ? "lockstep: %d FAILED\n" : "lockstep: all passed\n", failures);
     return failures != 0;
 }

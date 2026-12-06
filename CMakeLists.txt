@@ -21,6 +21,7 @@ add_library(mua_common STATIC
     src/platform/common/netpad.c
     src/net/session.c
     src/net/lockstep.c
+    src/net/replay.c
     src/platform/common/vi.c
 )
 target_include_directories(mua_common PUBLIC include)
@@ -140,3 +141,7 @@ add_test(NAME golden COMMAND test_golden)
 add_executable(test_arena tests/test_arena.c)
 target_link_libraries(test_arena PRIVATE mua_common)
 add_test(NAME arena COMMAND test_arena)
+
+add_executable(test_replay tests/test_replay.c)
+target_link_libraries(test_replay PRIVATE mua_common)
+add_test(NAME replay COMMAND test_replay)

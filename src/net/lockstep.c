@@ -64,6 +64,10 @@ static void input_to_plat(const LsInput* in, uint32_t prev_held, PlatInput* out)
     out->touch_x = in->tx; out->touch_y = in->ty;
 }
 
+void lockstep_input_to_plat(const LsInput* in, uint32_t prev_held, PlatInput* out) { input_to_plat(in, prev_held, out); }
+void lockstep_input_encode(uint8_t out[LS_INPUT_BYTES], const LsInput* in) { put_input(out, in); }
+bool lockstep_input_decode(const uint8_t in[LS_INPUT_BYTES], LsInput* out) { return get_input(in, out); }
+
 bool lockstep_init(Lockstep* ls, const LsConfig* cfg)
 {
     if (!cfg || !cfg->send) return false;
