@@ -7,6 +7,7 @@
 #include "platform/platform.h"
 #include "platform/meshutil.h"
 #include "host_gfx.h"
+#include "soft_raster.h"
 #include "platform/tevlower.h"
 #include "platform/tevpass.h"
 #include "platform/gfxfx.h"
@@ -43,7 +44,9 @@ static struct {
 static PassPlan g_plan;                 /* the installed program; count 0 = none yet */
 static bool     g_plan_set;
 
-void host_gfx_reset(void) { memset(&g, 0, sizeof g); memset(&g_plan, 0, sizeof g_plan); g_plan_set = false; }
+void host_gfx_reset(void) { memset(&g, 0, sizeof g); memset(&g_plan, 0, sizeof g_plan); g_plan_set = false; sr_reset(); }
+void host_gfx_enable_raster(bool on) { sr_enable(on); }
+const uint8_t* host_gfx_framebuffer(PlatScreen s, int* w, int* h) { return sr_framebuffer(s, w, h); }
 void host_gfx_copy_stats(unsigned* accepted, unsigned* refused)
 {
     if (accepted) *accepted = g.copies;
@@ -90,16 +93,15 @@ void plat_gfx_get_caps(PlatGfxCaps* out)
     out->supports_stereo     = true;
 }
 
-void plat_gfx_begin_screen(PlatScreen s) { g.screen = 1 + (int)s; }
-void plat_gfx_clear(uint32_t rgba) { (void)rgba; }
-void plat_gfx_set_viewport(int x, int y, int w, int h) { (void)x;(void)y;(void)w;(void)h; g.state_sets++; }
-void plat_gfx_set_scissor(bool e, int x, int y, int w, int h) { (void)e;(void)x;(void)y;(void)w;(void)h; g.state_sets++; }
+void plat_gfx_begin_screen(PlatScreen s) { g.screen = 1 + (int)s; sr_begin_screen(s); }
+void plat_gfx_clear(uint32_t rgba) { sr_clear(rgba); }
+void plat_gfx_set_viewport(int x, int y, int w, int h) { sr_set_viewport(x, y, w, h); g.state_sets++; }
+void plat_gfx_set_scissor(bool e, int x, int y, int w, int h) { sr_set_scissor(e, x, y, w, h); g.state_sets++; }
 void plat_gfx_set_stereo(float separation) { (void)separation; }
 
 PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
                                     PlatTexFormat fmt, const PlatSampler* sampler)
 {
-    (void)sampler;
     /* The 3DS backend rejects these (returns NONE); the host does too, and counts it so
      * a decompiled caller that relies on them shows up in the report. */
     if (!data || !is_pow2(w) || !is_pow2(h) || w < 8 || h < 8 || w > HOST_MAX_TEX_SIZE || h > HOST_MAX_TEX_SIZE) {
@@ -115,6 +117,7 @@ PlatTexture plat_gfx_texture_create(const void* data, int w, int h,
         g.tex_used[i] = true;
         g.tex_bytes[i] = tbytes;
         g.tex_w[i] = w; g.tex_h[i] = h; g.tex_fmt[i] = fmt;
+        sr_tex_create((PlatTexture)(i + 1), data, w, h, fmt, sampler);
         g.textures_live++;
         return (PlatTexture)(i + 1);
     }
@@ -127,6 +130,7 @@ void plat_gfx_texture_destroy(PlatTexture t)
     if (t == PLAT_TEXTURE_NONE) return;                       /* destroying NONE is always fine */
     if (t > HOST_MAX_TEXTURES || !g.tex_used[t - 1]) { g.bad_destroys++; return; }
     g.tex_used[t - 1] = false;
+    sr_tex_destroy(t);
     plat_mem_release(PLAT_MEM_TEXTURE, g.tex_bytes[t - 1]);
     g.textures_live--;
 }
@@ -139,6 +143,7 @@ bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h
            && g.tex_fmt[dst - 1] == PLAT_TEX_RGBA8 && g.tex_w[dst - 1] == w && g.tex_h[dst - 1] == h
            && plat_screencopy_valid(g.screen == 1 + (int)SCREEN_TOP ? 400 : 320, x, y, w, h);
     if (!ok) { g.bad_copies++; return false; }
+    if (sr_active() && !sr_copy_screen_to_texture(dst, x, y, w, h)) { g.bad_copies++; return false; }
     g.copies++;
     return true;
 }
@@ -148,7 +153,6 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
                               const uint16_t* indices, int index_count,
                               PlatPrimitive prim)
 {
-    (void)layout;
     if (!vertices || vertex_count <= 0 || vertex_count > 65535) { g.failed_meshes++; return PLAT_MESH_NONE; }
     int n = indices ? index_count : vertex_count;
 
@@ -176,6 +180,16 @@ PlatMesh plat_gfx_mesh_create(const void* vertices, int vertex_count,
         if (g.mesh_used[i]) continue;
         g.mesh_used[i] = true;
         g.mesh_bytes[i] = mbytes;
+        if (sr_active()) {
+            PlatCanonVertex* cv = (PlatCanonVertex*)malloc((size_t)vertex_count * sizeof *cv);
+            int cap = plat_mesh_max_triangle_indices(prim, n);
+            uint16_t* tri = cap > 0 ? (uint16_t*)malloc((size_t)cap * sizeof *tri) : NULL;
+            if (cv && tri && layout && plat_mesh_repack(vertices, vertex_count, layout, cv)) {
+                int ni = plat_mesh_triangulate(prim, indices, n, tri, cap);
+                if (ni > 0) sr_mesh_create((PlatMesh)(i + 1), cv, vertex_count, tri, ni);
+            }
+            free(cv); free(tri);
+        }
         g.meshes_live++;
         return (PlatMesh)(i + 1);
     }
@@ -188,6 +202,7 @@ void plat_gfx_mesh_destroy(PlatMesh m)
     if (m == PLAT_MESH_NONE) return;
     if (m > HOST_MAX_MESHES || !g.mesh_used[m - 1]) { g.bad_destroys++; return; }
     g.mesh_used[m - 1] = false;
+    sr_mesh_destroy(m);
     plat_mem_release(PLAT_MEM_MESH, g.mesh_bytes[m - 1]);
     g.meshes_live--;
 }
@@ -202,10 +217,11 @@ void plat_gfx_default_render_state(PlatRenderState* o)
     o->write_r = o->write_g = o->write_b = o->write_a = true;
 }
 
-void plat_gfx_set_render_state(const PlatRenderState* rs) { (void)rs; g.state_sets++; }
+void plat_gfx_set_render_state(const PlatRenderState* rs) { sr_set_render_state(rs); g.state_sets++; }
 void plat_gfx_set_fog(const PlatFog* fog)
 {
     g.state_sets++;
+    sr_set_fog(fog);
     if (fog && fog->type != PLAT_FOG_NONE && (!isfinite(fog->start) || !isfinite(fog->end) || !isfinite(fog->density) ||
         (fog->type == PLAT_FOG_LINEAR && fog->end < fog->start) || (fog->type != PLAT_FOG_LINEAR && fog->density < 0.0f)))
         g.bad_state++;
@@ -214,15 +230,16 @@ void plat_gfx_set_lighting(const PlatLightState* ls)
 {
     g.state_sets++;
     if (!ls) return;
+    sr_set_lighting(ls);
     if (ls->light_count < 0 || ls->light_count > PLAT_MAX_LIGHTS) g.bad_state++;
     PlatLightUniforms u;
     plat_light_pack(ls, &u);        /* the same packing the 3DS uploads */
 }
-void plat_gfx_set_modelview(const float m[16]) { (void)m; }
-void plat_gfx_set_projection(const float m[16]) { (void)m; }
+void plat_gfx_set_modelview(const float m[16]) { sr_set_modelview(m); }
+void plat_gfx_set_projection(const float m[16]) { sr_set_projection(m); }
 void plat_gfx_set_texture_matrix(int unit, const float m[16])
 {
-    (void)m;
+    sr_set_texture_matrix(unit, m);
     if (unit < 0 || unit >= PICA_TEXMTX_UNITS) g.bad_state++;
 }
 
@@ -234,6 +251,7 @@ PlatCombinerResult plat_gfx_set_combiner(const PlatCombinerStage* stages, int co
     if (r != PLAT_COMBINER_OK) { g.bad_combiners++; return r; }       /* the previous program stays installed */
     g_plan = plan;
     g_plan_set = true;
+    sr_set_combiner(stages, count, &plan);
     g.combiner_stages = 0;
     for (int k = 0; k < plan.count; k++) if (plan.pass[k].prog.count > g.combiner_stages) g.combiner_stages = plan.pass[k].prog.count;
     if (plan.count > 1) g.multipass_programs++;
@@ -269,11 +287,11 @@ static void host_pass_end(void* ctx, int pass)
 }
 
 void plat_gfx_bind_texture(int unit, PlatTexture t, const PlatSampler* s)
-{ (void)t; (void)s; if (unit >= HOST_MAX_TEX_UNITS) g.bad_textures++; }
+{ sr_bind_texture(unit, t, s); if (unit >= HOST_MAX_TEX_UNITS) g.bad_textures++; }
 
 void plat_gfx_draw(PlatMesh m)
 {
-    (void)m;
+    sr_draw(m);
     g.draws++;
     if (g_plan_set && g_plan.count > 1) {
         static const PassOps ops = { host_pass_begin, host_pass_draw, host_pass_end };

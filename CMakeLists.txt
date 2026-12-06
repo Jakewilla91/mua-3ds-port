@@ -36,7 +36,7 @@ add_executable(mua_host
     src/game/audio_smoke.c
     src/game/gfx_probe.c
     src/platform/host/platform_host.c
-    src/platform/host/gfx_host.c
+    src/platform/host/gfx_host.c src/platform/host/soft_raster.c
     src/platform/host/audio_host.c
     src/platform/host/netio_host.c
 )
@@ -88,13 +88,13 @@ target_link_libraries(test_audio_smoke PRIVATE mua_common)
 add_test(NAME audio_smoke COMMAND test_audio_smoke)
 
 add_executable(test_resources tests/test_resources.c src/game/game.c src/game/audio_smoke.c src/game/gfx_probe.c
-    src/platform/host/platform_host.c src/platform/host/gfx_host.c src/platform/host/audio_host.c
+    src/platform/host/platform_host.c src/platform/host/gfx_host.c src/platform/host/soft_raster.c src/platform/host/audio_host.c
     src/platform/host/netio_host.c)
 target_include_directories(test_resources PRIVATE src/platform/host src/game)
 target_link_libraries(test_resources PRIVATE mua_common)
 add_test(NAME resources COMMAND test_resources)
 
-add_executable(test_screencopy tests/test_screencopy.c src/platform/host/platform_host.c src/platform/host/gfx_host.c
+add_executable(test_screencopy tests/test_screencopy.c src/platform/host/platform_host.c src/platform/host/gfx_host.c src/platform/host/soft_raster.c
     src/platform/host/audio_host.c src/platform/host/netio_host.c)
 target_include_directories(test_screencopy PRIVATE src/platform/host)
 target_link_libraries(test_screencopy PRIVATE mua_common)
@@ -104,7 +104,7 @@ add_executable(test_netpad tests/test_netpad.c src/platform/host/netio_host.c)
 target_link_libraries(test_netpad PRIVATE mua_common)
 add_test(NAME netpad COMMAND test_netpad)
 
-add_executable(test_membudget tests/test_membudget.c src/platform/host/gfx_host.c src/platform/host/audio_host.c)
+add_executable(test_membudget tests/test_membudget.c src/platform/host/gfx_host.c src/platform/host/soft_raster.c src/platform/host/audio_host.c)
 target_include_directories(test_membudget PRIVATE src/platform/host)
 target_link_libraries(test_membudget PRIVATE mua_common)
 add_test(NAME membudget COMMAND test_membudget)
@@ -128,3 +128,10 @@ add_test(NAME vi COMMAND test_vi)
 add_executable(test_texutil tests/test_texutil.c)
 target_link_libraries(test_texutil PRIVATE mua_common)
 add_test(NAME texutil COMMAND test_texutil)
+
+add_executable(test_golden tests/test_golden.c src/game/gfx_probe.c src/platform/host/platform_host.c
+    src/platform/host/gfx_host.c src/platform/host/soft_raster.c src/platform/host/audio_host.c src/platform/host/netio_host.c)
+target_include_directories(test_golden PRIVATE src/platform/host src/game)
+target_compile_definitions(test_golden PRIVATE GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
+target_link_libraries(test_golden PRIVATE mua_common)
+add_test(NAME golden COMMAND test_golden)

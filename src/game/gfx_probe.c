@@ -9,8 +9,10 @@
  *    right   same hue sphere with lighting OFF: flat vertex colors, no shading (control)
  *  row 2  four white spheres at 3, 6, 10 and 14 units, all drawn the same size on screen, lit
  *         by a fixed light from the upper front-right (front face clearly lit, shaded toward the
- *         left and bottom). NO fog: all four must look identical. If they do not, lighting or
- *         projection is at fault, not fog.
+ *         left and bottom). NO fog: all four must look alike, with no distance fading. The ones near
+ *         the screen edges are seen at a slight angle, so their shading shifts a little toward or away
+ *         from the light; a difference in brightness that grows with distance is a lighting or
+ *         projection fault, not fog.
  *  row 3  the same four spheres with linear fog (start 4, end 16) toward blue-gray: the first
  *         identical to row 2, then increasingly blue-gray, the last nearly flat fog color
  *  row 4  textured quads (an 8-pixel checker, red top-left cell, pink vertex color)
