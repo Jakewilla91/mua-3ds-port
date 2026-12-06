@@ -14,6 +14,7 @@ add_library(mua_common STATIC
     src/platform/common/fileutil.c
     src/platform/common/savefile.c
     src/platform/common/membudget.c
+    src/platform/common/arena.c
     src/platform/common/meshutil.c
     src/platform/common/audiocommon.c
     src/platform/common/texutil.c
@@ -135,3 +136,7 @@ target_include_directories(test_golden PRIVATE src/platform/host src/game)
 target_compile_definitions(test_golden PRIVATE GOLDEN_DIR="${CMAKE_SOURCE_DIR}/tests/golden")
 target_link_libraries(test_golden PRIVATE mua_common)
 add_test(NAME golden COMMAND test_golden)
+
+add_executable(test_arena tests/test_arena.c)
+target_link_libraries(test_arena PRIVATE mua_common)
+add_test(NAME arena COMMAND test_arena)
