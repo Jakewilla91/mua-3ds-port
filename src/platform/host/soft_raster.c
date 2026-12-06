@@ -335,8 +335,7 @@ static void frag(Target* t, int x, int y, float depth, const float* var)
     }
     bool wm[4] = { rs->write_r, rs->write_g, rs->write_b, rs->write_a };
     for (int k = 0; k < 4; k++) if (wm[k]) d[k] = (uint8_t)(out[k] * 255.0f + 0.5f);
-    if (rs->depth_test && rs->depth_write) t->depth[i] = depth;
-    else if (!rs->depth_test && rs->depth_write) t->depth[i] = depth;
+    if (rs->depth_write) t->depth[i] = depth;      /* independent of the test, like the render-state flags are */
     S.drawn++;
 }
 
@@ -362,11 +361,24 @@ static void raster_tri(Target* t, const Win* a, const Win* b, const Win* c)
     int bx0 = (int)floorf(minx), bx1 = (int)ceilf(maxx), by0 = (int)floorf(miny), by1 = (int)ceilf(maxy);
     bx0 = bx0 < x0 ? x0 : bx0; by0 = by0 < y0 ? y0 : by0; bx1 = bx1 > x1 ? x1 : bx1; by1 = by1 > y1 ? y1 : by1;
     float inv = 1.0f / area;
+    /* Fill rule: a pixel centre exactly on an edge belongs to the triangle only if that edge is a top or left edge, so two
+     * triangles sharing an edge never both draw the pixel (double blending) and never both skip it (a crack). With the
+     * orientation normalised so the inside is positive and y pointing down, an edge from P to Q is "left" when it runs
+     * down (dy > 0) and "top" when it is horizontal and runs left (dx < 0). */
+    const float sg = area > 0.0f ? 1.0f : -1.0f;
+    const Win* ev[3][2] = { { b, c }, { c, a }, { a, b } };
+    bool owns[3];
+    for (int k = 0; k < 3; k++) {
+        float dx = (ev[k][1]->x - ev[k][0]->x) * sg, dy = (ev[k][1]->y - ev[k][0]->y) * sg;
+        owns[k] = dy > 0.0f || (dy == 0.0f && dx < 0.0f);
+    }
     for (int y = by0; y < by1; y++)
         for (int x = bx0; x < bx1; x++) {
             float px = (float)x + 0.5f, py = (float)y + 0.5f;
-            float w0 = edge(b, c, px, py) * inv, w1 = edge(c, a, px, py) * inv, w2 = edge(a, b, px, py) * inv;
-            if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+            float e[3] = { edge(b, c, px, py) * sg, edge(c, a, px, py) * sg, edge(a, b, px, py) * sg };
+            if (e[0] < 0 || e[1] < 0 || e[2] < 0) continue;
+            if ((e[0] == 0 && !owns[0]) || (e[1] == 0 && !owns[1]) || (e[2] == 0 && !owns[2])) continue;
+            float w0 = e[0] * sg * inv, w1 = e[1] * sg * inv, w2 = e[2] * sg * inv;
             float depth = w0 * a->z + w1 * b->z + w2 * c->z;
             if (depth < 0.0f || depth > 1.0f) { if (depth < -1e-4f || depth > 1.0f + 1e-4f) continue; depth = clamp01(depth); }
             float iw = w0 * a->iw + w1 * b->iw + w2 * c->iw;

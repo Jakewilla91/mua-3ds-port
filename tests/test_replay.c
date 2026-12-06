@@ -1,5 +1,6 @@
 /* Replay recording, file format, damage handling, comparison. */
 #include "net/replay.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -191,6 +192,56 @@ static void test_compare(void)
     replay_free(&a); replay_free(&b);
 }
 
+/* The conversion from the live pad to the network form (lockstep_input_from_plat) is what every machine feeds the session:
+ * wrong clamping here is a desync or a stuck stick. */
+static void test_input_conversion(void)
+{
+    PlatInput in;
+    LsInput o;
+    memset(&in, 0, sizeof in);
+    in.held = 0xFFFFFFFFu;                                          /* bits beyond the 12 real buttons are dropped */
+    lockstep_input_from_plat(&in, &o);
+    CHECK(o.held == 0x0FFFu && o.lx == 0 && o.ly == 0 && o.touch == 0 && o.tx == 0 && o.ty == 0);
+
+    float vals[]    = { 0.0f, 1.0f, -1.0f, 0.5f, -0.5f, 2.0f, -2.0f, 1e30f, -1e30f, 0.0039f };
+    int   expect[]  = { 0,    127,  -127,  64,   -64,   127,  -127,  127,   -127,   0 };   /* never -128: it is not a valid wire value */
+    for (size_t i = 0; i < sizeof vals / sizeof *vals; i++) {
+        memset(&in, 0, sizeof in);
+        in.lstick_x = vals[i]; in.lstick_y = -vals[i]; in.rstick_x = vals[i]; in.rstick_y = vals[i];
+        lockstep_input_from_plat(&in, &o);
+        CHECK(o.lx == expect[i] && o.ly == -expect[i] && o.rx == expect[i] && o.ry == expect[i]);
+        uint8_t wire[LS_INPUT_BYTES];
+        LsInput back;
+        lockstep_input_encode(wire, &o);
+        CHECK(lockstep_input_decode(wire, &back) && back.lx == o.lx);          /* everything it produces is a valid wire value */
+    }
+    memset(&in, 0, sizeof in);
+    in.lstick_x = NAN; in.lstick_y = INFINITY; in.rstick_x = -INFINITY; in.rstick_y = 0.0f;
+    lockstep_input_from_plat(&in, &o);
+    CHECK(o.lx == 0 && o.ly == 127 && o.rx == -127 && o.ry == 0);               /* NaN is neutral, infinities clamp */
+
+    memset(&in, 0, sizeof in);                                      /* touch: coordinates are clamped onto the screen */
+    in.touch_down = true; in.touch_x = -5; in.touch_y = 9999;
+    lockstep_input_from_plat(&in, &o);
+    CHECK(o.touch == 1 && o.tx == 0 && o.ty == 239);
+    in.touch_x = 400; in.touch_y = 100;
+    lockstep_input_from_plat(&in, &o);
+    CHECK(o.tx == 319 && o.ty == 100);
+    in.touch_down = false; in.touch_x = 50; in.touch_y = 50;                    /* no touch: coordinates are ignored */
+    lockstep_input_from_plat(&in, &o);
+    CHECK(o.touch == 0 && o.tx == 0 && o.ty == 0);
+
+    /* and back: the game sees the stick it was given, to within the 1/127 quantisation */
+    memset(&in, 0, sizeof in);
+    in.held = 0x0A5u; in.lstick_x = 0.3f; in.lstick_y = -0.7f; in.touch_down = true; in.touch_x = 123; in.touch_y = 45;
+    lockstep_input_from_plat(&in, &o);
+    PlatInput back;
+    lockstep_input_to_plat(&o, 0x001u, &back);
+    CHECK(back.held == 0x0A5u && back.down == (0x0A5u & ~0x001u));
+    CHECK(fabsf(back.lstick_x - 0.3f) < 0.01f && fabsf(back.lstick_y + 0.7f) < 0.01f);
+    CHECK(back.touch_down && back.touch_x == 123 && back.touch_y == 45);
+}
+
 int main(void)
 {
     test_init_and_add();
@@ -200,6 +251,7 @@ int main(void)
     test_invalid_input_values();
     test_playback_matches_live_derivation();
     test_compare();
+    test_input_conversion();
     if (fails) { printf("replay: %d FAILED\n", fails); return 1; }
     printf("replay: all passed\n");
     return 0;

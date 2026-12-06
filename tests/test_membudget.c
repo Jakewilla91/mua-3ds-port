@@ -51,6 +51,15 @@ static void test_accounting(void)
     s = st();
     CHECK(s.bad_releases == 1 && s.cat[PLAT_MEM_AUDIO].cur == 0 && s.pool[PLAT_POOL_LINEAR].cur == 0);
     CHECK(!plat_mem_balanced());
+    {   /* the report names the bug, and a small buffer is never overrun */
+        char big[2048], small[16];
+        size_t n = plat_mem_format_report(big, sizeof big);
+        CHECK(n > 0 && strstr(big, "BUG: 1 release(s)") != NULL);
+        memset(small, 'x', sizeof small);
+        n = plat_mem_format_report(small, sizeof small);
+        CHECK(n < sizeof small && small[n] == 0);
+        CHECK(plat_mem_format_report(small, 0) == 0);
+    }
     plat_mem_reset();
 
     /* budgets: per pool, exact boundary, refusals counted, a refused request books nothing */

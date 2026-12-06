@@ -9,6 +9,9 @@
  * documented conventions: GX projection (depth 0 = near), CCW front, GX texture coordinates, 3DS-tiled RGBA8 textures,
  * landscape framebuffers 400x240 (top) and 320x240 (bottom) with the origin at the top left and y down.
  *
+ * Assumptions that nothing has verified on the console: the viewport and scissor origin is the top left with y down (the
+ * 3DS backend marks the same thing UNVERIFIED), and a pixel centre exactly on a shared edge follows the usual top-left rule.
+ *
  * It is a REFERENCE, not the GPU: rounding, filtering details and the fog table are close but not bit exact.
  * Only RGBA8 textures are supported (others sample as magenta). Lines and points are not drawn. */
 #include <stdbool.h>

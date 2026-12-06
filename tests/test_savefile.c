@@ -137,6 +137,27 @@ static void test_noreplace_rename(void)
     plat_savefile_test_rename_noreplace(false);
 }
 
+/* The final rename fails (the save path is a directory that has something in it): the write reports failure, leaves no
+ * temp file behind, and does not touch what is at the path. */
+static void test_rename_failure(void)
+{
+    wipe();
+    CHECK(mkdir(path, 0700) == 0);
+    char inner[300];
+    snprintf(inner, sizeof inner, "%s/keep.txt", path);
+    put(inner, "k", 1);
+    CHECK(!plat_savefile_write(path, "data", 4));
+    CHECK(!exists(tmp));
+    CHECK(exists(inner));
+    plat_savefile_test_rename_noreplace(true);                                     /* the same with SD-card rename semantics */
+    CHECK(!plat_savefile_write(path, "data", 4));
+    CHECK(!exists(tmp) && exists(inner));
+    plat_savefile_test_rename_noreplace(false);
+    CHECK(remove(inner) == 0 && rmdir(path) == 0);
+    wipe();
+    CHECK(plat_savefile_write(path, "after", 5) && rd("after", 5));                /* and the slot is usable again */
+}
+
 int main(void)
 {
     snprintf(dir, sizeof dir, "/tmp/mua_savetest_%d", (int)getpid());
@@ -149,6 +170,7 @@ int main(void)
     test_write_read();
     test_recovery();
     test_noreplace_rename();
+    test_rename_failure();
     wipe();
     rmdir(dir);
     printf(fails ? "%d failure(s)\n" : "savefile: all passed\n", fails);

@@ -264,6 +264,251 @@ static void test_copy_identical(void)
     plat_gfx_texture_destroy(dst);
 }
 
+/* Fill rule: with additive blending a pixel drawn twice would be twice as bright and a skipped one would be black. A quad
+ * (two triangles sharing a diagonal that runs through pixel centres) must cover every pixel exactly once, and a quad whose
+ * edges lie exactly ON pixel centres must follow the top-left rule: left and top edges in, right and bottom edges out. */
+static void fill_quad(float x0, float y0, float size)
+{
+    float proj[16] = { 0 };
+    proj[0] = 2.0f / 320.0f; proj[5] = 2.0f / 240.0f; proj[10] = -0.05f; proj[14] = -1.0f; proj[15] = 1.0f;
+    plat_gfx_set_projection(proj);
+    float mv[16]; ident16(mv);
+    float h = size / 2.0f;                                    /* the quad is 2 units wide: scale = size / 2 */
+    mv[0] = h; mv[5] = h; mv[12] = x0 + h - 160.0f; mv[13] = 120.0f - (y0 + h); mv[14] = -1.0f;
+    plat_gfx_set_modelview(mv);
+    PlatRenderState rs; plat_gfx_default_render_state(&rs);
+    rs.cull = PLAT_CULL_NONE; rs.depth_test = false; rs.depth_write = false;
+    rs.blend_enable = true; rs.blend_src = PLAT_BF_ONE; rs.blend_dst = PLAT_BF_ONE; rs.blend_op = PLAT_BLEND_ADD;
+    plat_gfx_set_render_state(&rs);
+    PlatCombinerStage c = tst(tch(PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_KONST), tch(PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_KONST), 0);
+    c.konst_color[0] = c.konst_color[1] = c.konst_color[2] = 0.2f; c.konst_color[3] = 1.0f;
+    CHECK(plat_gfx_set_combiner(&c, 1, NULL) == PLAT_COMBINER_OK);
+    plat_gfx_draw(g_quad);
+}
+
+static void count_lit(const uint8_t* fb, int* total, int* doubled, int* minx, int* maxx, int* miny, int* maxy)
+{
+    *total = *doubled = 0; *minx = *miny = 1 << 20; *maxx = *maxy = -1;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++) {
+            uint8_t r = fb[((size_t)y * W + x) * 4];
+            if (!r) continue;
+            (*total)++;
+            if (r != 51) (*doubled)++;                        /* 0.2 * 255 = 51; twice would be 102 */
+            if (x < *minx) *minx = x; if (x > *maxx) *maxx = x;
+            if (y < *miny) *miny = y; if (y > *maxy) *maxy = y;
+        }
+}
+
+static void test_fill_rule(void)
+{
+    int w, h, total, dbl, x0, x1, y0, y1;
+    plat_gfx_begin_screen(SCREEN_BOTTOM);
+    plat_gfx_clear(0x000000FFu);
+    fill_quad(40.0f, 30.0f, 128.0f);                          /* edges on pixel corners, diagonal through pixel centres */
+    const uint8_t* fb = host_gfx_framebuffer(SCREEN_BOTTOM, &w, &h);
+    count_lit(fb, &total, &dbl, &x0, &x1, &y0, &y1);
+    printf("fill rule, corner-aligned quad: %d pixels, %d not exactly once; x %d..%d y %d..%d\n", total, dbl, x0, x1, y0, y1);
+    CHECK(total == 128 * 128 && dbl == 0 && x0 == 40 && x1 == 167 && y0 == 30 && y1 == 157);
+
+    plat_gfx_clear(0x000000FFu);
+    fill_quad(40.5f, 30.5f, 128.0f);                          /* edges exactly through pixel centres */
+    fb = host_gfx_framebuffer(SCREEN_BOTTOM, &w, &h);
+    count_lit(fb, &total, &dbl, &x0, &x1, &y0, &y1);
+    printf("fill rule, centre-aligned quad: %d pixels, %d not exactly once; x %d..%d y %d..%d\n", total, dbl, x0, x1, y0, y1);
+    CHECK(total == 128 * 128 && dbl == 0);
+    CHECK(x0 == 40 && x1 == 167 && y0 == 30 && y1 == 157);    /* left and top edge pixels in, right and bottom out */
+
+    /* two quads that share an edge on pixel centres: the shared column belongs to exactly one of them */
+    plat_gfx_clear(0x000000FFu);
+    fill_quad(40.5f, 30.5f, 64.0f);
+    fill_quad(104.5f, 30.5f, 64.0f);
+    fb = host_gfx_framebuffer(SCREEN_BOTTOM, &w, &h);
+    count_lit(fb, &total, &dbl, &x0, &x1, &y0, &y1);
+    CHECK(total == 128 * 64 && dbl == 0);
+}
+
+/* ---- rasterizer behavior: clipping, scissor, viewport, filtering, wrap, blending ----
+ * These pin the reference rasterizer itself, so a change to it cannot silently move every golden image the same way. */
+static void set_flat(void)                                   /* flat konst-colored output, no depth, no blend */
+{
+    PlatRenderState rs; plat_gfx_default_render_state(&rs);
+    rs.cull = PLAT_CULL_NONE; rs.depth_test = false; rs.depth_write = false;
+    plat_gfx_set_render_state(&rs);
+    PlatCombinerStage c = tst(tch(PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_KONST), tch(PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_KONST), 0);
+    c.konst_color[0] = c.konst_color[1] = c.konst_color[2] = 0.2f; c.konst_color[3] = 1.0f;
+    CHECK(plat_gfx_set_combiner(&c, 1, NULL) == PLAT_COMBINER_OK);
+}
+static const uint8_t* shot_bottom(void) { int w, h; return host_gfx_framebuffer(SCREEN_BOTTOM, &w, &h); }
+
+static void test_scissor_and_viewport(void)
+{
+    float id[16]; ident16(id);
+    int total, dbl, x0, x1, y0, y1;
+    plat_gfx_begin_screen(SCREEN_BOTTOM);
+    plat_gfx_clear(0x000000FFu);
+    plat_gfx_set_projection(id); plat_gfx_set_modelview(id);          /* the quad [-1,1]^2 fills the whole viewport */
+    set_flat();
+    plat_gfx_set_scissor(true, 60, 50, 40, 30);
+    plat_gfx_draw(g_quad);
+    count_lit(shot_bottom(), &total, &dbl, &x0, &x1, &y0, &y1);
+    CHECK(total == 40 * 30 && dbl == 0 && x0 == 60 && x1 == 99 && y0 == 50 && y1 == 79);
+    plat_gfx_set_scissor(false, 0, 0, 0, 0);
+
+    plat_gfx_clear(0x000000FFu);
+    plat_gfx_set_viewport(100, 60, 80, 60);                            /* the same quad now fills just the viewport */
+    plat_gfx_draw(g_quad);
+    count_lit(shot_bottom(), &total, &dbl, &x0, &x1, &y0, &y1);
+    CHECK(total == 80 * 60 && dbl == 0 && x0 == 100 && x1 == 179 && y0 == 60 && y1 == 119);
+    plat_gfx_set_scissor(true, 120, 80, 20, 20);                       /* both: the intersection */
+    plat_gfx_clear(0x000000FFu);
+    plat_gfx_draw(g_quad);
+    count_lit(shot_bottom(), &total, &dbl, &x0, &x1, &y0, &y1);
+    CHECK(total == 400 && x0 == 120 && y0 == 80);
+    plat_gfx_set_scissor(true, 400, 400, 10, 10);                      /* a scissor outside the screen draws nothing, safely */
+    plat_gfx_clear(0x000000FFu);
+    plat_gfx_draw(g_quad);
+    count_lit(shot_bottom(), &total, &dbl, &x0, &x1, &y0, &y1);
+    CHECK(total == 0);
+    plat_gfx_set_scissor(false, 0, 0, 0, 0);
+    plat_gfx_begin_screen(SCREEN_BOTTOM);                              /* a new screen pass resets viewport and scissor */
+}
+
+/* A ground plane that passes through the camera: the half behind the eye must be clipped away, and the visible part must
+ * stop exactly where the near plane cuts it. Eye 0.5 above a plane that extends 10 units every way, near plane at 1.
+ * Distant points sit near the horizon (row 120) and close ones low on the screen, so the plane's far edge (z = -10,
+ * y_ndc = -0.5 * (4/3) / 10) is window row 128 and the near-plane cut (z = -1) is row 200: rows 128..199 are lit and
+ * everything closer (rows 200..239, and the part behind the eye) is clipped away. */
+static void test_near_plane_clipping(void)
+{
+    plat_gfx_begin_screen(SCREEN_BOTTOM);
+    plat_gfx_clear(0x000000FFu);
+    set_flat();
+    float proj[16] = { 0 };
+    proj[0] = 1.0f; proj[5] = 4.0f / 3.0f; proj[10] = -1.0f / 19.0f; proj[14] = -20.0f / 19.0f; proj[11] = -1.0f;
+    plat_gfx_set_projection(proj);
+    float mv[16] = { 0 };
+    mv[0] = 10.0f; mv[6] = -10.0f; mv[9] = 1.0f; mv[13] = -0.5f; mv[15] = 1.0f;     /* quad (x, y, 0) -> view (10x, -0.5, -10y) */
+    plat_gfx_set_modelview(mv);
+    plat_gfx_draw(g_quad);
+    int total, dbl, x0, x1, y0, y1;
+    count_lit(shot_bottom(), &total, &dbl, &x0, &x1, &y0, &y1);
+    printf("near-plane clipping: %d lit pixels, rows %d..%d, columns %d..%d\n", total, y0, y1, x0, x1);
+    CHECK(total > 0 && dbl == 0);
+    CHECK(y0 >= 127 && y0 <= 129 && y1 >= 198 && y1 <= 200);          /* far edge of the plane (z = -10) down to the near-plane cut */
+    CHECK(x0 == 0 && x1 == W - 1);
+    CHECK(total >= W * 71 && total <= W * 73);
+}
+
+static PlatTexture make_split_texture(const PlatSampler* s)
+{
+    static uint8_t px[8 * 8 * 4], tiled[8 * 8 * 4];
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) { uint8_t v = x < 4 ? 0 : 255; uint8_t* p = &px[(y * 8 + x) * 4]; p[0] = p[1] = p[2] = v; p[3] = 255; }
+    CHECK(plat_tex_tile_rgba8(px, 8, 8, tiled));
+    return plat_gfx_texture_create(tiled, 8, 8, PLAT_TEX_RGBA8, s);
+}
+
+static void draw_textured_64(PlatTexture t)                        /* the quad 64x64 px at (40, 30), texture only */
+{
+    plat_gfx_begin_screen(SCREEN_BOTTOM);
+    plat_gfx_clear(0x000000FFu);
+    PlatRenderState rs; plat_gfx_default_render_state(&rs);
+    rs.cull = PLAT_CULL_NONE; rs.depth_test = false; rs.depth_write = false;
+    plat_gfx_set_render_state(&rs);
+    PlatCombinerStage c = tst(tch(PLAT_TEV_TEXTURE, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO), tch(PLAT_TEV_TEXTURE, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO), 0);
+    CHECK(plat_gfx_set_combiner(&c, 1, NULL) == PLAT_COMBINER_OK);
+    float proj[16] = { 0 };
+    proj[0] = 2.0f / 320.0f; proj[5] = 2.0f / 240.0f; proj[10] = -0.05f; proj[14] = -1.0f; proj[15] = 1.0f;
+    plat_gfx_set_projection(proj);
+    float mv[16]; ident16(mv);
+    mv[0] = 32.0f; mv[5] = 32.0f; mv[12] = 40.0f + 32.0f - 160.0f; mv[13] = 120.0f - (30.0f + 32.0f); mv[14] = -1.0f;
+    plat_gfx_set_modelview(mv);
+    plat_gfx_bind_texture(0, t, NULL);
+    plat_gfx_draw(g_quad);
+}
+
+static void test_filtering_and_wrap(void)
+{
+    /* an 8x8 texture, black left half and white right half, drawn 8x enlarged: the edge is at screen column 40 + 32 = 72 */
+    PlatSampler nearest = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
+    PlatSampler linear  = { PLAT_WRAP_CLAMP, PLAT_WRAP_CLAMP, PLAT_FILTER_LINEAR, PLAT_FILTER_LINEAR, false };
+    PlatTexture tn = make_split_texture(&nearest), tl = make_split_texture(&linear), td = make_split_texture(NULL);   /* NULL = default sampler */
+    int mid_n = 0, mid_l = 0, mid_d = 0;
+    PlatTexture tx[3] = { tn, tl, td };
+    int* mids[3] = { &mid_n, &mid_l, &mid_d };
+    for (int k = 0; k < 3; k++) {
+        draw_textured_64(tx[k]);
+        const uint8_t* fb = shot_bottom();
+        for (int x = 40; x < 104; x++) { uint8_t r = fb[((size_t)60 * W + x) * 4]; if (r > 8 && r < 247) (*mids[k])++; }
+        CHECK(fb[((size_t)60 * W + 42) * 4] == 0 && fb[((size_t)60 * W + 101) * 4] == 255);       /* away from the edge: pure */
+    }
+    printf("filtering: pixels between black and white along one row: nearest %d, linear %d, default sampler %d\n", mid_n, mid_l, mid_d);
+    CHECK(mid_n == 0);                                                 /* nearest never blends */
+    CHECK(mid_l >= 6 && mid_l <= 10);                                  /* linear blends across about one texel (8 px) */
+    CHECK(mid_d == mid_l);                                             /* no sampler given = clamp + linear */
+    plat_gfx_texture_destroy(tn); plat_gfx_texture_destroy(tl); plat_gfx_texture_destroy(td);
+
+    /* wrap: a texture matrix that scales u by 2 shows the texture twice; REPEAT repeats it, MIRROR mirrors the second copy, CLAMP smears the last texel */
+    PlatSampler rep = { PLAT_WRAP_REPEAT, PLAT_WRAP_CLAMP, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
+    PlatSampler mir = { PLAT_WRAP_MIRROR, PLAT_WRAP_CLAMP, PLAT_FILTER_NEAREST, PLAT_FILTER_NEAREST, false };
+    PlatTexture tr = make_split_texture(&rep), tm = make_split_texture(&mir), tc = make_split_texture(&nearest);
+    float tmx[16]; ident16(tmx); tmx[0] = 2.0f;
+    uint8_t at[3];
+    PlatTexture wt[3] = { tr, tm, tc };
+    for (int k = 0; k < 3; k++) {
+        plat_gfx_set_texture_matrix(0, tmx);
+        draw_textured_64(wt[k]);
+        const uint8_t* fb = shot_bottom();
+        /* screen column 40 + 64*0.60 = 78 is u = 1.2 after the matrix: repeat -> 0.2 (black), mirror -> 0.8 (white), clamp -> 1.0 (white) */
+        at[k] = fb[((size_t)60 * W + 78) * 4];
+        plat_gfx_set_texture_matrix(0, NULL);
+    }
+    printf("wrap at u=1.2: repeat %d, mirror %d, clamp %d\n", at[0], at[1], at[2]);
+    CHECK(at[0] == 0 && at[1] == 255 && at[2] == 255);
+    plat_gfx_texture_destroy(tr); plat_gfx_texture_destroy(tm); plat_gfx_texture_destroy(tc);
+}
+
+static void test_blend_factors(void)
+{
+    struct { PlatBlendFactor s, d; PlatBlendOp op; int expect_on_black, expect_on_gray; } t[] = {
+        { PLAT_BF_SRC_ALPHA,     PLAT_BF_INV_SRC_ALPHA, PLAT_BLEND_ADD,     102 / 2 * 1 + 0, 0 },       /* filled in below */
+    };
+    (void)t;
+    /* source: color 0.8, alpha 0.5; destination 0.4 (gray 102) or black */
+    struct { PlatBlendFactor s, d; PlatBlendOp op; float expect; const char* name; } cases[] = {
+        { PLAT_BF_ONE,           PLAT_BF_ZERO,          PLAT_BLEND_ADD,     0.80f, "replace" },
+        { PLAT_BF_SRC_ALPHA,     PLAT_BF_INV_SRC_ALPHA, PLAT_BLEND_ADD,     0.60f, "alpha" },            /* .8*.5 + .4*.5 */
+        { PLAT_BF_ONE,           PLAT_BF_ONE,           PLAT_BLEND_ADD,     1.00f, "additive, clamped" },
+        { PLAT_BF_SRC_COLOR,     PLAT_BF_ZERO,          PLAT_BLEND_ADD,     0.64f, "src color" },        /* .8*.8 */
+        { PLAT_BF_INV_SRC_COLOR, PLAT_BF_ZERO,          PLAT_BLEND_ADD,     0.16f, "inv src color" },    /* .2*.8 */
+        { PLAT_BF_ZERO,          PLAT_BF_DST_COLOR,     PLAT_BLEND_ADD,     0.16f, "dst color" },        /* .4*.4 */
+        { PLAT_BF_ZERO,          PLAT_BF_INV_DST_COLOR, PLAT_BLEND_ADD,     0.24f, "inv dst color" },    /* .6*.4 */
+        { PLAT_BF_DST_ALPHA,     PLAT_BF_ZERO,          PLAT_BLEND_ADD,     0.80f, "dst alpha" },        /* dst alpha 1 */
+        { PLAT_BF_ZERO,          PLAT_BF_INV_DST_ALPHA, PLAT_BLEND_ADD,     0.00f, "inv dst alpha" },
+        { PLAT_BF_ONE,           PLAT_BF_ONE,           PLAT_BLEND_SUB,     0.40f, "subtract" },         /* .8 - .4 */
+        { PLAT_BF_ONE,           PLAT_BF_ONE,           PLAT_BLEND_REV_SUB, 0.00f, "reverse subtract" }, /* .4 - .8, clamped */
+    };
+    float id[16]; ident16(id);
+    for (size_t k = 0; k < sizeof cases / sizeof *cases; k++) {
+        plat_gfx_begin_screen(SCREEN_BOTTOM);
+        plat_gfx_clear(0x666666FFu);                                   /* 0x66 = 102 = 0.4 */
+        plat_gfx_set_projection(id); plat_gfx_set_modelview(id);
+        PlatRenderState rs; plat_gfx_default_render_state(&rs);
+        rs.cull = PLAT_CULL_NONE; rs.depth_test = false; rs.depth_write = false;
+        rs.blend_enable = true; rs.blend_src = cases[k].s; rs.blend_dst = cases[k].d; rs.blend_op = cases[k].op;
+        plat_gfx_set_render_state(&rs);
+        PlatCombinerStage c = tst(tch(PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_KONST), tch(PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_ZERO, PLAT_TEV_KONST), 0);
+        c.konst_color[0] = c.konst_color[1] = c.konst_color[2] = 0.8f; c.konst_color[3] = 0.5f;
+        CHECK(plat_gfx_set_combiner(&c, 1, NULL) == PLAT_COMBINER_OK);
+        plat_gfx_draw(g_quad);
+        int got = shot_bottom()[((size_t)100 * W + 100) * 4];
+        int want = (int)(cases[k].expect * 255.0f + 0.5f);
+        if (abs(got - want) > 2) printf("  blend %s: got %d, expected %d\n", cases[k].name, got, want);
+        CHECK(abs(got - want) <= 2);
+    }
+}
+
 int main(void)
 {
     host_gfx_reset();
@@ -273,6 +518,11 @@ int main(void)
     setup_ortho_quad();
     test_multipass_matches_single();
     test_copy_identical();
+    test_fill_rule();
+    test_scissor_and_viewport();
+    test_near_plane_clipping();
+    test_filtering_and_wrap();
+    test_blend_factors();
     plat_gfx_mesh_destroy(g_quad);
     plat_gfx_texture_destroy(g_tex0);
     plat_gfx_texture_destroy(g_tex1);

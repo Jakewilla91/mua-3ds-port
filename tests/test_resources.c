@@ -6,6 +6,7 @@
 #include "platform/membudget.h"
 #include "host_gfx.h"
 #include "gfx_probe.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -100,6 +101,30 @@ static void test_bad_arguments(void)
     CHECK(st.textures_live == 0 && st.meshes_live == 0);   /* rejected creations leave nothing behind */
     plat_gfx_texture_destroy(9999);                        /* junk handles are ignored */
     plat_gfx_mesh_destroy(9999);
+}
+
+/* Backend caps, invalid fog arguments and the diagnostics report (which must cope with every counter being non-zero). */
+static void test_caps_fog_validation_and_report(void)
+{
+    host_gfx_reset();
+    PlatGfxCaps caps;
+    plat_gfx_get_caps(&caps);
+    CHECK(caps.max_combiner_stages > 0 && caps.max_texture_units > 0 && caps.max_texture_size >= 8 && caps.texture_pow2_only);
+    plat_gfx_set_stereo(0.5f);                                           /* host: accepted and ignored */
+    PlatFog bad[] = {
+        { PLAT_FOG_LINEAR, 10.0f, 5.0f, 0.0f, 0 },                       /* end before start */
+        { PLAT_FOG_EXP,    0.0f, 0.0f, -1.0f, 0 },                       /* negative density */
+        { PLAT_FOG_EXP2,   0.0f, 0.0f, NAN, 0 },
+        { PLAT_FOG_LINEAR, INFINITY, 1.0f, 0.0f, 0 },
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) plat_gfx_set_fog(&bad[i]);
+    PlatFog ok = { PLAT_FOG_LINEAR, 1.0f, 10.0f, 0.0f, 0x808080FFu };
+    plat_gfx_set_fog(&ok);
+    plat_gfx_set_fog(NULL);
+    PlatTexture t = plat_gfx_texture_create(NULL, 8, 8, PLAT_TEX_RGBA8, NULL);        /* refused */
+    CHECK(t == PLAT_TEXTURE_NONE);
+    plat_gfx_texture_destroy(9999);
+    host_gfx_report();                                                   /* prints; the point is that it does not crash */
 }
 
 /* Every page change ends one demo level and begins the next: 200 changes leave no growth, no leak, no live level at the end. */
@@ -256,6 +281,7 @@ int main(void)
     test_injected_failure_is_clean();
     test_exhaustion_and_reuse();
     test_bad_arguments();
+    test_caps_fog_validation_and_report();
     test_level_changes_do_not_leak();
     test_game_init_survives_each_failure();
     test_game_init_exhausted_tables();

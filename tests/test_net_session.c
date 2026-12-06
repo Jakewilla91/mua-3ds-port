@@ -308,6 +308,44 @@ static void test_handshake_spoofing(void)
     world_free(&w);
 }
 
+/* A flood of HELLOs from more addresses than the host remembers (NET_PENDING_MAX half-open handshakes): the oldest are
+ * forgotten, nothing crashes, and a client that answers its challenge in time still gets in. A forgotten one is ignored. */
+static void test_pending_eviction(void)
+{
+    static World w; world_init(&w, 12, 1);
+    enum { N = NET_PENDING_MAX + 2 };
+    uint32_t cookie_body[N][2];
+    NetAddr addr[N];
+    for (int i = 0; i < N; i++) {
+        addr[i].ip = 0x0A000100u + (uint32_t)i; addr[i].port = (uint16_t)(5000 + i);
+        uint8_t hello[NET_HEADER_SIZE + 8];
+        memset(hello, 0, sizeof hello);
+        hello[0] = 'M'; hello[1] = 'N'; hello[2] = NET_PROTOCOL_VERSION; hello[3] = 1;
+        hello[NET_HEADER_SIZE + 3] = (uint8_t)(100 + i);                                    /* nonce */
+        hello[NET_HEADER_SIZE + 5] = 0xC0; hello[NET_HEADER_SIZE + 6] = 0xFF; hello[NET_HEADER_SIZE + 7] = 0xEE;
+        unsigned before = w.link.sent;
+        net_receive(&w.host.ep, &addr[i], hello, sizeof hello, w.link.now + (uint64_t)i * 10);   /* all inside the expiry window */
+        CHECK(w.link.sent == before + 1);                                                    /* every hello is answered with a challenge */
+        SimRecord* rec = &w.link.record[w.link.record_count - 1];
+        memcpy(cookie_body[i], rec->data + NET_HEADER_SIZE, 8);
+    }
+    uint64_t t = w.link.now + (uint64_t)N * 10;
+    uint8_t c[NET_HEADER_SIZE + 8];
+    for (int i = 0; i < 2; i++) {                                                           /* the two oldest were evicted */
+        memset(c, 0, sizeof c);
+        c[0] = 'M'; c[1] = 'N'; c[2] = NET_PROTOCOL_VERSION; c[3] = 3;
+        memcpy(c + NET_HEADER_SIZE, cookie_body[i], 8);
+        net_receive(&w.host.ep, &addr[i], c, sizeof c, t);
+        CHECK(!w.host.ep.peers[0].active && w.host.connected_calls == 0);
+    }
+    memset(c, 0, sizeof c);
+    c[0] = 'M'; c[1] = 'N'; c[2] = NET_PROTOCOL_VERSION; c[3] = 3;
+    memcpy(c + NET_HEADER_SIZE, cookie_body[N - 1], 8);                                     /* the newest still holds its place */
+    net_receive(&w.host.ep, &addr[N - 1], c, sizeof c, t);
+    CHECK(w.host.ep.peers[0].active && w.host.connected_calls == 1);
+    world_free(&w);
+}
+
 static void feed_reliable(World* w, Node* from, int peer, uint32_t* next, uint32_t total)
 {
     uint8_t buf[NET_MAX_RELIABLE_MSG];
@@ -628,6 +666,7 @@ int main(void)
     test_handshake_blackhole();
     test_reject_full_and_version();
     test_handshake_spoofing();
+    test_pending_eviction();
     test_reliable_ordered_exactly_once();
     test_reliable_backpressure_and_big_messages();
     test_unreliable_at_most_once();
