@@ -37,6 +37,7 @@ add_executable(mua_host
     src/game/game.c
     src/game/audio_smoke.c
     src/game/gfx_probe.c
+    src/game/level.c
     src/platform/host/platform_host.c
     src/platform/host/gfx_host.c src/platform/host/soft_raster.c
     src/platform/host/audio_host.c
@@ -89,7 +90,7 @@ target_include_directories(test_audio_smoke PRIVATE src/platform/host src/game)
 target_link_libraries(test_audio_smoke PRIVATE mua_common)
 add_test(NAME audio_smoke COMMAND test_audio_smoke)
 
-add_executable(test_resources tests/test_resources.c src/game/game.c src/game/audio_smoke.c src/game/gfx_probe.c
+add_executable(test_resources tests/test_resources.c src/game/game.c src/game/audio_smoke.c src/game/gfx_probe.c src/game/level.c
     src/platform/host/platform_host.c src/platform/host/gfx_host.c src/platform/host/soft_raster.c src/platform/host/audio_host.c
     src/platform/host/netio_host.c)
 target_include_directories(test_resources PRIVATE src/platform/host src/game)
@@ -145,3 +146,9 @@ add_test(NAME arena COMMAND test_arena)
 add_executable(test_replay tests/test_replay.c)
 target_link_libraries(test_replay PRIVATE mua_common)
 add_test(NAME replay COMMAND test_replay)
+
+add_executable(test_level tests/test_level.c src/game/level.c src/platform/host/platform_host.c src/platform/host/gfx_host.c
+    src/platform/host/soft_raster.c src/platform/host/audio_host.c src/platform/host/netio_host.c)
+target_include_directories(test_level PRIVATE src/platform/host src/game)
+target_link_libraries(test_level PRIVATE mua_common)
+add_test(NAME level COMMAND test_level)

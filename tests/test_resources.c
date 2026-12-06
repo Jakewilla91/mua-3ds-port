@@ -102,6 +102,23 @@ static void test_bad_arguments(void)
     plat_gfx_mesh_destroy(9999);
 }
 
+/* Every page change ends one demo level and begins the next: 200 changes leave no growth, no leak, no live level at the end. */
+static void test_level_changes_do_not_leak(void)
+{
+    host_gfx_reset();
+    CHECK(game_init());
+    PlatGfxStats st0, st;
+    plat_gfx_get_stats(&st0);
+    for (int i = 0; i < 200; i++) { game_next_page(); game_update(0.016f); game_render(); }
+    plat_gfx_get_stats(&st);
+    CHECK(st.textures_live == st0.textures_live && st.meshes_live == st0.meshes_live);
+    CHECK(game_level_leaks() == 0);
+    game_shutdown();
+    plat_gfx_get_stats(&st);
+    CHECK(st.textures_live == 0 && st.meshes_live == 0);
+    CHECK(game_level_leaks() == 0);
+}
+
 /* Fail every creation in game_init in turn (n-th texture, n-th mesh): it must not crash, must
  * report the count, must keep running frames, and shutdown must leave nothing live. */
 static void test_game_init_survives_each_failure(void)
@@ -118,6 +135,7 @@ static void test_game_init_survives_each_failure(void)
             PlatGfxStats st;
             plat_gfx_get_stats(&st);
             CHECK(st.textures_live == 0 && st.meshes_live == 0);
+            CHECK(game_level_leaks() == 0);
             /* n beyond the number of creations game_init makes: nothing was injected */
             if (st.failed_creates == 0) CHECK(failed == 0);
             else CHECK(failed >= 1);
@@ -238,6 +256,7 @@ int main(void)
     test_injected_failure_is_clean();
     test_exhaustion_and_reuse();
     test_bad_arguments();
+    test_level_changes_do_not_leak();
     test_game_init_survives_each_failure();
     test_game_init_exhausted_tables();
     printf(fails ? "%d failure(s)\n" : "resources: all passed\n", fails);

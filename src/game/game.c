@@ -6,6 +6,7 @@
 #include "probe_textures.h"   /* generated: tools/assetconv/gen_probe.py */
 #include "platform/netpad.h"
 #include "audio_smoke.h"
+#include "level.h"
 #include "format_probe.h"     /* generated: tools/assetconv/gen_format_probe.py */
 
 /* Placeholder. Decompiled/reconstructed game logic goes in this directory,
@@ -62,6 +63,36 @@ static void quad_px(Vertex out[4], float x, float y, float w, float h, float z, 
         { { x0, yt, z }, { 0.0f, 0.0f }, { gray, gray, gray, 255 } },
     };
     memcpy(out, v, sizeof v);
+}
+
+/* ---- per-level memory demo -------------------------------------------------------------------------------------
+ * Stand-in for a real level loader: every page change ends the current "level" and begins the next one. The level's
+ * actors live in its arena and its texture is level-owned, so nothing is freed by hand; level_end() releases it all and
+ * checks the memory counters (level.h). Real levels will do the same with their actors, scripts and assets. */
+#define DEMO_ACTORS 64
+#define DEMO_ARENA_BYTES (64u * 1024u)
+typedef struct { float x, y, vx, vy; uint32_t id; } DemoActor;
+static DemoActor*  g_actors;
+static PlatTexture g_level_tex;
+static int         g_level_leaks;
+
+static void demo_level_begin(int id)
+{
+    if (!level_begin(id, DEMO_ARENA_BYTES)) { plat_log("game: level %d could not start", id); return; }
+    g_actors = PLAT_ARENA_ARRAY(level_arena(), DemoActor, DEMO_ACTORS);
+    for (int i = 0; g_actors && i < DEMO_ACTORS; i++) {
+        g_actors[i].id = (uint32_t)i; g_actors[i].x = (float)i; g_actors[i].vx = 1.0f + (float)(i % 5);
+    }
+    static uint8_t px[16 * 16 * 4], tiled[16 * 16 * 4];
+    for (int i = 0; i < 16 * 16; i++) { px[i * 4] = (uint8_t)(id * 40); px[i * 4 + 1] = (uint8_t)(i & 255); px[i * 4 + 2] = 128; px[i * 4 + 3] = 255; }
+    if (plat_tex_tile_rgba8(px, 16, 16, tiled)) g_level_tex = level_texture_create(tiled, 16, 16, PLAT_TEX_RGBA8, NULL);
+}
+
+static void demo_level_end(void)
+{
+    g_actors = NULL; g_level_tex = PLAT_TEXTURE_NONE;
+    LevelReport r = level_end();
+    if (r.ran && !r.clean) g_level_leaks++;
 }
 
 bool game_init(void)
@@ -203,8 +234,9 @@ bool game_init(void)
      * simply not drawn) and the failure is shown, not fatal. */
     PlatMesh    meshes[]   = { g_mesh, g_mesh_far, g_mesh_back, g_mesh_quad, g_mesh_quad_etc1, g_fmt_bg };
     PlatTexture textures[] = { g_tex, g_tex_pos, g_tex_etc1 };
-    gfx_probe_init();
-    g_failed_resources = gfx_probe_failed_resources();
+    gfx_probe_init();                    /* persistent resources first: a level starts from a memory baseline */
+    demo_level_begin(0);
+    g_failed_resources = gfx_probe_failed_resources() + (level_active() ? 0 : 1) + (g_level_tex == PLAT_TEXTURE_NONE ? 1 : 0);
     for (size_t i = 0; i < sizeof meshes / sizeof *meshes; i++)     if (meshes[i] == PLAT_MESH_NONE) g_failed_resources++;
     for (size_t i = 0; i < sizeof textures / sizeof *textures; i++) if (textures[i] == PLAT_TEXTURE_NONE) g_failed_resources++;
     for (int i = 0; i < NUM_FMT_CELLS; i++)
@@ -218,6 +250,15 @@ bool game_init(void)
                  (unsigned)st.linear_free, (unsigned)st.vram_free);
     }
     return true;
+}
+
+int game_level_leaks(void) { return g_level_leaks; }
+
+void game_next_page(void)
+{
+    g_page = (g_page + 1) % 5;   /* bottom screen: pages 0..4 */
+    demo_level_end();            /* a new page is a new "level" */
+    demo_level_begin(g_page);
 }
 
 int game_failed_resources(void) { return g_failed_resources; }
@@ -236,7 +277,8 @@ void game_update(float dt)
         if (plat_input_poll_player(pl, &rin) && (rin.held & BTN_A)) g_remote_tint |= 0x60u << (32 - 8 * pl);
     }
 
-    if (in.down & BTN_A) g_page = (g_page + 1) % 5;   /* bottom screen: pages 0..4 */
+    if (in.down & BTN_A) game_next_page();
+    for (int i = 0; g_actors && i < DEMO_ACTORS; i++) g_actors[i].x += g_actors[i].vx * dt;
 
     audio_smoke_update(dt);
 }
@@ -281,6 +323,7 @@ void game_render(void)
 
 void game_shutdown(void)
 {
+    demo_level_end();
     gfx_probe_shutdown();
     audio_smoke_shutdown();
     plat_gfx_mesh_destroy(g_mesh);
