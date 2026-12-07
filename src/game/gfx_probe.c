@@ -45,13 +45,13 @@
  *  row 3             lit checker-textured spheres tinted orange (1, .8, .5), brightest toward the upper right;
  *                    the right two are pulled about a third of the way toward blue-gray by fog
  *
- * Screen copy page (gfx_probe_render_copy, press A four times). Left: the 8-pixel checker, 128x128, at the
- * top-left corner of the screen (red cell top-left), with a red-to-blue ramp bar (48x32, bright top strip) over
+ * Screen copy page (gfx_probe_render_copy, press A four times). Left: the 32x32 checker texture stretched to 128x128
+ * (4x4 cells of 32 screen pixels, red cell top-left), at the top-left corner of the screen, with a red-to-blue ramp bar (48x32, bright top strip) over
  * its lower right. Right, top: a copy of exactly that 128x128 square, drawn back at 1:1. It must be IDENTICAL to
  * the left square: same orientation (red cell top-left, bar lower right, not rotated or mirrored), same colors,
  * no shifted or doubled rows. Right, bottom: a 64x64 copy of the LOWER-RIGHT quarter of the left square (the
- * part of the screen at x 64..128, y 64..128): it shows that quarter, so the bar's upper left part and the
- * checker cells around it. A red bar along the bottom edge means a copy was refused.
+ * part of the screen at x 64..128, y 64..128): it shows that quarter: 2x2 cells of 32 pixels, no red
+ * cell, the bar over its left three quarters (16 pixels down from the top, 16 above the bottom). A red bar along the bottom edge means a copy was refused.
  */
 
 #include "gfx_probe.h"
@@ -566,4 +566,11 @@ void gfx_probe_render_copy(float t)
         combiner(&red, 1);
         rect_px(0, 232, 320, 8);
     }
+    /* The combiner is global state and the other pages (and the top screen) never set one: put back texture * vertex color,
+     * or they inherit this page's texture-only program and draw white. */
+    PlatCombinerStage mod;
+    memset(&mod, 0, sizeof mod);
+    mod.color = ch(Z, T, R, Z);
+    mod.alpha = ch(Z, T, R, Z);
+    combiner(&mod, 1);
 }

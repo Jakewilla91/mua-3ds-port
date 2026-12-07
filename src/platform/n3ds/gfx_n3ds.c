@@ -865,31 +865,43 @@ void plat_gfx_draw(PlatMesh h)
  * window y = 0 is the LAST row of a render target's memory). */
 #define N3DS_COPY_FLAGS 8u            /* raw copy (GX_TRANSFER_RAW_COPY(1)): UNVERIFIED */
 
-static void*     g_cq_vbo;
-static uint16_t* g_cq_ibo;
-static C3D_BufInfo g_cq_buf;
+/* One vertex buffer per call, rotating. A draw is only recorded here; the GPU reads the vertices later, when the frame is
+ * submitted. A single shared buffer would be rewritten by the next call before the first draw ran, so two copies in one frame
+ * would both sample the second rectangle (seen in the first Azahar run of probe page 5). */
+#define COPY_QUADS 8
+static void*       g_cq_vbo[COPY_QUADS];
+static uint16_t*   g_cq_ibo;
+static C3D_BufInfo g_cq_buf[COPY_QUADS];
+static int         g_cq_next;
+static bool        g_cq_ready;
 
-#define COPY_QUAD_BYTES (4 * PLAT_CANON_VERTEX_BYTES + 6 * sizeof(uint16_t))
+#define COPY_QUAD_BYTES (COPY_QUADS * 4 * PLAT_CANON_VERTEX_BYTES + 6 * sizeof(uint16_t))
 static void copy_quad_free(void)
 {
-    if (g_cq_vbo) linearFree(g_cq_vbo);
+    if (!g_cq_ready) return;
+    for (int i = 0; i < COPY_QUADS; i++) { if (g_cq_vbo[i]) linearFree(g_cq_vbo[i]); g_cq_vbo[i] = NULL; }
     if (g_cq_ibo) linearFree(g_cq_ibo);
-    if (g_cq_vbo || g_cq_ibo) plat_mem_release(PLAT_MEM_MESH, COPY_QUAD_BYTES);
-    g_cq_vbo = NULL; g_cq_ibo = NULL;
+    g_cq_ibo = NULL;
+    plat_mem_release(PLAT_MEM_MESH, COPY_QUAD_BYTES);
+    g_cq_ready = false; g_cq_next = 0;
 }
 
 static bool copy_quad_ensure(void)
 {
-    if (g_cq_vbo) return true;
+    if (g_cq_ready) return true;
     if (!linear_room_for(COPY_QUAD_BYTES) || !plat_mem_acquire(PLAT_MEM_MESH, COPY_QUAD_BYTES)) return false;
-    g_cq_vbo = linearAlloc(4 * PLAT_CANON_VERTEX_BYTES);
+    g_cq_ready = true;                                   /* so copy_quad_free releases what was booked, even on a partial failure */
     g_cq_ibo = (uint16_t*)linearAlloc(6 * sizeof(uint16_t));
-    if (!g_cq_vbo || !g_cq_ibo) { copy_quad_free(); if (!g_cq_vbo && !g_cq_ibo) plat_mem_release(PLAT_MEM_MESH, COPY_QUAD_BYTES); return false; }
+    bool ok = g_cq_ibo != NULL;
+    for (int i = 0; i < COPY_QUADS && ok; i++) { g_cq_vbo[i] = linearAlloc(4 * PLAT_CANON_VERTEX_BYTES); ok = g_cq_vbo[i] != NULL; }
+    if (!ok) { copy_quad_free(); return false; }
     static const uint16_t idx[6] = { 0, 1, 2, 0, 2, 3 };
     memcpy(g_cq_ibo, idx, sizeof idx);
     GSPGPU_FlushDataCache(g_cq_ibo, sizeof idx);
-    BufInfo_Init(&g_cq_buf);
-    BufInfo_Add(&g_cq_buf, g_cq_vbo, PLAT_CANON_VERTEX_BYTES, 5, 0x43210);
+    for (int i = 0; i < COPY_QUADS; i++) {
+        BufInfo_Init(&g_cq_buf[i]);
+        BufInfo_Add(&g_cq_buf[i], g_cq_vbo[i], PLAT_CANON_VERTEX_BYTES, 5, 0x43210);
+    }
     return true;
 }
 
@@ -922,7 +934,9 @@ bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h
 
     /* 2. the quad. Corner (tx, ty) in 0..1 is the fraction across and UP the rectangle. Landscape point (lx, ly_down)
      *    is at framebuffer window (240 - ly_down, lw - lx). */
-    PlatCanonVertex* v = (PlatCanonVertex*)g_cq_vbo;
+    const int cq = g_cq_next;
+    g_cq_next = (g_cq_next + 1) % COPY_QUADS;
+    PlatCanonVertex* v = (PlatCanonVertex*)g_cq_vbo[cq];
     for (int k = 0; k < 4; k++) {
         float tx = (k == 1 || k == 2) ? 1.0f : 0.0f, ty = (k >= 2) ? 1.0f : 0.0f;
         /* with the last-rows layout window y = 0 is the bottom of the rectangle; if N3DS_PASS_FLIP_V is set it is the top */
@@ -936,7 +950,7 @@ bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h
         memset(v[k].color, 255, 4);
         v[k].normal[2] = 127;
     }
-    GSPGPU_FlushDataCache(g_cq_vbo, 4 * PLAT_CANON_VERTEX_BYTES);
+    GSPGPU_FlushDataCache(g_cq_vbo[cq], 4 * PLAT_CANON_VERTEX_BYTES);
 
     PlatCombinerStage st;
     memset(&st, 0, sizeof st);
@@ -979,7 +993,7 @@ bool plat_gfx_copy_screen_to_texture(PlatTexture dst, int x, int y, int w, int h
     C3D_SetViewport(0, 0, (u32)w, (u32)h);
     C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
     C3D_SetAttrInfo(&g_attr);
-    C3D_SetBufInfo(&g_cq_buf);
+    C3D_SetBufInfo(&g_cq_buf[cq]);
     C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, g_cq_ibo);
     pt_set_mode(&g_pt[0], GPU_TEX_PROJECTION);   /* the draw above has been recorded; multipass reads it that way */
 
