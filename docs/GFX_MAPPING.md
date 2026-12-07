@@ -18,7 +18,7 @@ your installed devkitPro / citro3d headers before relying on any of them.
 | Lights | 8 hardware lights | 8 lights, LUT-based | `PlatLightState` | Per-vertex lighting in the vertex shader (point + directional, attenuation, ambient, material from vertex or register). Spot cones, specular and GX's other lighting modes are NOT done |
 | Fog | GX fog modes | LUT-based fog | `PlatFog` | Lookup table rebuilt from type/start/end/density and the current projection (see below) |
 | Alpha test / blend / depth | GX equivalents | citro3d equivalents | `PlatRenderState` | Implemented as direct table mapping in `gfx_n3ds.c` |
-| EFB copy to texture | `GX_CopyTex` | render-to-texture | `plat_gfx_copy_screen_to_texture` | implemented, never run (see Screen copy below) |
+| EFB copy to texture | `GX_CopyTex` | render-to-texture | `plat_gfx_copy_screen_to_texture` | implemented, checked in Azahar (see Screen copy below) |
 | Screens | 640x480 (or 16:9) | 400x240 top, 320x240 bottom, 3D | `PlatScreen`, `plat_gfx_set_stereo` | HUD redesign; framebuffers are rotated 90 degrees, so viewport and scissor swap axes |
 
 ## Biggest risks, in order
@@ -137,7 +137,7 @@ The screen buffer is rotated, tiled, 240 wide: not samplable. Three steps, all q
 The call then restores target, viewport, scissor, render state, fog, bindings, program, matrices and lighting. Each of the two copies
 splits the frame once (an extra command-list submission).
 
-UNVERIFIED (nothing here has run on any GPU or emulator): the `TextureCopy` flag value (`N3DS_COPY_FLAGS`) and the width/gap encoding
+Checked in Azahar (probe page 5: the 128x128 copy is identical to the original, the 64x64 sub-rectangle copy is right; emulator only, no hardware). Still unverified on hardware: the `TextureCopy` flag value (`N3DS_COPY_FLAGS`) and the width/gap encoding
 (16-byte units, assumed), that the GPU sees the copied data without an explicit cache flush, the row order (shared with the multipass
 `N3DS_PASS_FLIP_V` assumption: if the probe shows the copy upside down or from the wrong rows, flip that macro), and
 that the destination being in linear memory is fine for a copy written by the PPF. Probe: page 5 (press A four times).
