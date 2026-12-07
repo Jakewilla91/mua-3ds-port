@@ -56,10 +56,27 @@ bool plat_save_encode(const void* payload, size_t n, void* out, size_t cap, size
     return true;
 }
 
+static int popcount8(unsigned v) { int c = 0; for (; v; v >>= 1) c += (int)(v & 1u); return c; }
+
+/* True if the file shows any sign of being a container: see the rules in platform/savefile.h. */
+static bool looks_like_container(const uint8_t* f, size_t n)
+{
+    static const uint8_t magic[4] = { 'M', 'U', 'A', 'S' };
+    if (n == 0) return false;
+    size_t k = n < 4 ? n : 4;
+    int dist = 0;
+    for (size_t i = 0; i < k; i++) dist += popcount8((unsigned)(f[i] ^ magic[i]));
+    if (n < 4) return dist == 0;                                            /* a prefix of the magic: a truncated container */
+    if (dist <= 4) return true;                                             /* a damaged magic is still close to the real one */
+    return n >= PLAT_SAVE_HEADER_BYTES && n - PLAT_SAVE_HEADER_BYTES <= PLAT_SAVE_MAX_PAYLOAD &&
+           get32(f + 8) == (uint32_t)(n - PLAT_SAVE_HEADER_BYTES);          /* the length field still matches the size */
+}
+
 PlatSaveDecode plat_save_decode(const void* file, size_t file_n, const void** payload, size_t* n)
 {
     const uint8_t* f = (const uint8_t*)file;
-    if (file_n < 4 || memcmp(f, "MUAS", 4) != 0) { *payload = file; *n = file_n; return PLAT_SAVE_LEGACY; }
+    if (!looks_like_container(f, file_n)) { *payload = file; *n = file_n; return PLAT_SAVE_LEGACY; }
+    if (file_n < 4 || memcmp(f, "MUAS", 4) != 0) return PLAT_SAVE_CORRUPT;     /* a damaged container, not a raw file */
     if (file_n < PLAT_SAVE_HEADER_BYTES || f[4] != 1 || f[5] != 0 || f[6] != 0 || f[7] != 0) return PLAT_SAVE_CORRUPT;
     uint32_t len = get32(f + 8);
     if (len > PLAT_SAVE_MAX_PAYLOAD || file_n != PLAT_SAVE_HEADER_BYTES + (size_t)len) return PLAT_SAVE_CORRUPT;
@@ -98,7 +115,7 @@ static bool file_valid(const char* path)
     uint8_t* b = slurp(path, &n);
     if (!b) return false;
     const void* p; size_t pn;
-    bool ok = plat_save_decode(b, n, &p, &pn) != PLAT_SAVE_CORRUPT;
+    bool ok = plat_save_decode(b, n, &p, &pn) == PLAT_SAVE_OK;           /* only a real container is worth keeping as the backup */
     free(b);
     return ok;
 }
@@ -154,14 +171,15 @@ bool plat_savefile_write(const char* path, const void* data, size_t n)
     return true;
 }
 
-static bool read_one(const char* path, void* dst, size_t cap, size_t* out_n, bool* too_big)
+static bool read_one(const char* path, void* dst, size_t cap, size_t* out_n, bool* too_big, unsigned flags)
 {
     size_t n = 0;
     uint8_t* b = slurp(path, &n);
     if (!b) return false;
     const void* p; size_t pn;
     bool ok = false;
-    if (plat_save_decode(b, n, &p, &pn) != PLAT_SAVE_CORRUPT) {
+    PlatSaveDecode d = plat_save_decode(b, n, &p, &pn);
+    if (d == PLAT_SAVE_OK || (d == PLAT_SAVE_LEGACY && (flags & PLAT_SAVE_ALLOW_RAW))) {
         if (pn <= cap) { if (pn) memcpy(dst, p, pn); if (out_n) *out_n = pn; ok = true; }
         else { if (out_n) *out_n = pn; *too_big = true; }
     }
@@ -171,11 +189,50 @@ static bool read_one(const char* path, void* dst, size_t cap, size_t* out_n, boo
 
 bool plat_savefile_read(const char* path, void* dst, size_t cap, size_t* out_n)
 {
+    return plat_savefile_read_ex(path, dst, cap, out_n, 0);
+}
+
+bool plat_save_slot_allows_raw(const char* slot) { return plat_save_slot_valid(slot) && strcmp(slot, "netpad") == 0; }
+
+bool plat_savefile_read_ex(const char* path, void* dst, size_t cap, size_t* out_n, unsigned flags)
+{
     if (out_n) *out_n = 0;
     char bak[SAVE_PATH_MAX];
     if (!path || !derived(bak, path, ".bak") || (!dst && cap)) return false;
     bool too_big = false;
-    if (read_one(path, dst, cap, out_n, &too_big)) return true;
+    if (read_one(path, dst, cap, out_n, &too_big, flags)) return true;
     if (too_big) return false;               /* a valid save that does not fit: do not answer with an older one */
-    return read_one(bak, dst, cap, out_n, &too_big);
+    return read_one(bak, dst, cap, out_n, &too_big, flags);
+}
+
+PlatSaveImport plat_savefile_import_raw(const char* path, size_t expected_size)
+{
+    char legacy[SAVE_PATH_MAX];
+    if (!path || !derived(legacy, path, ".legacy")) return PLAT_IMPORT_FAILED;
+    size_t n = 0;
+    uint8_t* raw = slurp(path, &n);
+    if (!raw) return PLAT_IMPORT_NOTHING;                                  /* missing (or unreadable: nothing to migrate) */
+    const void* p; size_t pn;
+    PlatSaveDecode d = plat_save_decode(raw, n, &p, &pn);
+    PlatSaveImport r;
+    if (d == PLAT_SAVE_OK) r = PLAT_IMPORT_NOTHING;
+    else if (d == PLAT_SAVE_CORRUPT || expected_size == 0 || n != expected_size) r = PLAT_IMPORT_REFUSED;
+    else {
+        /* keep the original first, verified, so the migration can never lose it */
+        bool ok = false;
+        FILE* fp = fopen(legacy, "wb");
+        if (fp) {
+            ok = fwrite(raw, 1, n, fp) == n;
+            ok = fflush(fp) == 0 && ok;
+            ok = fclose(fp) == 0 && ok;
+        }
+        size_t bn = 0;
+        uint8_t* back = ok ? slurp(legacy, &bn) : NULL;
+        ok = back && bn == n && memcmp(back, raw, n) == 0;
+        free(back);
+        if (!ok) { if (fp) remove(legacy); r = PLAT_IMPORT_FAILED; }
+        else r = plat_savefile_write(path, raw, n) ? PLAT_IMPORT_DONE : PLAT_IMPORT_FAILED;
+    }
+    free(raw);
+    return r;
 }

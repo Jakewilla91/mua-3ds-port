@@ -86,7 +86,7 @@ bool plat_save_read(const char* slot, void* dst, size_t cap, size_t* out_n)
     char path[256];
     if (out_n) *out_n = 0;
     if (!plat_savefile_path(path, sizeof path, "save_", slot)) return false;
-    return plat_savefile_read(path, dst, cap, out_n);                /* false when missing, corrupt, or larger than cap */
+    return plat_savefile_read_ex(path, dst, cap, out_n, plat_save_slot_allows_raw(slot) ? PLAT_SAVE_ALLOW_RAW : 0u);   /* false when missing, corrupt, or larger than cap */
 }
 
 /* ---- Input: no devices; always idle ---- */

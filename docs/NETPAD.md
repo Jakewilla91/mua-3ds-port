@@ -7,7 +7,7 @@ players 2..4) come from the network. Game code calls it once per frame, after `p
 - **host**: listens on a UDP port. Remote machines send their pad state; slots 1..3 are filled from them.
 - **client**: sends this machine's pad every frame to a host, claiming slot 2, 3 or 4.
 
-Networking is off unless a config file exists. Contents (all keys optional except as noted):
+Networking is off unless a config file exists. (This file is hand-written plain text; it is the one save slot that still accepts a raw file, while a damaged container is refused.) Contents (all keys optional except as noted):
 
     role=host            # or client, or off
     port=4950            # host: listen port. client: host's port
